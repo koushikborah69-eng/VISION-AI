@@ -1,0 +1,209 @@
+package com.visionai.smartcamera.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.visionai.smartcamera.domain.model.ModelStatus
+import com.visionai.smartcamera.ui.components.VisionTopBar
+import com.visionai.smartcamera.ui.theme.AlertCrimson
+import com.visionai.smartcamera.ui.theme.HazardAmber
+import com.visionai.smartcamera.ui.theme.HologramCyan
+import com.visionai.smartcamera.ui.theme.NavySurface
+import com.visionai.smartcamera.ui.theme.NeonMint
+import com.visionai.smartcamera.ui.theme.ObsidianBlack
+import com.visionai.smartcamera.ui.theme.TextPrimary
+import com.visionai.smartcamera.ui.theme.TextSecondary
+import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
+
+@Composable
+fun ModelManagementScreen(
+    viewModel: VisionViewModel,
+    onBack: () -> Unit
+) {
+    val models by viewModel.installedModels.collectAsStateWithLifecycle()
+    val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
+
+    val importModelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importModel(uri)
+        }
+    }
+
+    Scaffold(
+        containerColor = ObsidianBlack,
+        topBar = {
+            VisionTopBar(
+                title = "Model Management",
+                subtitle = "On-Device LiteRT (.tflite)",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = { viewModel.refreshAndLoadModels() },
+                        modifier = Modifier.testTag("refresh_models_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh installed models", tint = HologramCyan)
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .testTag("model_management_screen"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    val (statusTitle, statusDetail, accent) = when (val s = modelStatus) {
+                        is ModelStatus.Ready -> Triple(
+                            "LiteRT Runtime Active",
+                            "Accelerator: ${s.accelerator} • Input: ${s.inputWidth}x${s.inputHeight}",
+                            NeonMint
+                        )
+                        ModelStatus.Loading -> Triple("Loading Model...", "Initializing LiteRT CompiledModel", HazardAmber)
+                        ModelStatus.NotInstalled -> Triple(
+                            "No Detection Model Installed",
+                            "Import a real SSD MobileNet or EfficientDet-Lite (.tflite) model below. Detection stays disabled until a real model is loaded.",
+                            HazardAmber
+                        )
+                        is ModelStatus.Error -> Triple("Initialization Failed", s.message, AlertCrimson)
+                    }
+
+                    Surface(
+                        color = NavySurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Memory, contentDescription = null, tint = accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text(statusTitle, style = MaterialTheme.typography.titleMedium, color = accent)
+                            }
+                            Text(statusDetail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Button(
+                                onClick = { importModelLauncher.launch(arrayOf("*/*")) },
+                                colors = ButtonDefaults.buttonColors(containerColor = HologramCyan, contentColor = ObsidianBlack),
+                                modifier = Modifier.testTag("import_tflite_button")
+                            ) {
+                                Icon(Icons.Filled.AddCircleOutline, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Import .tflite Model")
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Surface(color = NavySurface, shape = MaterialTheme.shapes.medium) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Compatible Model Contract", style = MaterialTheme.typography.titleSmall, color = HologramCyan)
+                            Text(
+                                "• Standard 4-tensor SSD MobileNet / EfficientDet-Lite (.tflite FlatBuffer with TFL3 header)\n" +
+                                    "• Input: [1, 300, 300, 3] RGB\n" +
+                                    "• Outputs: boxes [1, N, 4], classes [1, N], scores [1, N], count [1]\n" +
+                                    "• You can also bundle models in app/src/main/assets/models/",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                if (models.isNotEmpty()) {
+                    item {
+                        Text("Installed Models (${models.size})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    }
+                    items(models, key = { it.id }) { model ->
+                        Surface(
+                            color = NavySurface,
+                            shape = MaterialTheme.shapes.medium,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (model.isActive) NeonMint else HologramCyan.copy(alpha = 0.25f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(model.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                    Text(
+                                        "${model.source} • ${model.sizeBytes / 1024} KB • ${if (model.isValidFlatBuffer) "Valid TFL3" else "Invalid Header"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                if (model.isActive) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = "Active model", tint = NeonMint)
+                                } else {
+                                    OutlinedButton(onClick = { viewModel.selectActiveModel(model) }) {
+                                        Text("Activate", color = HologramCyan)
+                                    }
+                                }
+                                if (!model.id.startsWith("asset:")) {
+                                    IconButton(onClick = { viewModel.deleteModel(model) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete model", tint = AlertCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

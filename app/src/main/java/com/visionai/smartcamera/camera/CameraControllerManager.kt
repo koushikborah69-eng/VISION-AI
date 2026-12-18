@@ -1,0 +1,393 @@
+package com.visionai.smartcamera.camera
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Log
+import android.view.MotionEvent
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import com.visionai.smartcamera.data.media.MediaStoreRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "CameraControllerMgr"
+
+data class CameraHardwareState(
+    val isBound: Boolean = false,
+    val isBackCamera: Boolean = true,
+    val flashMode: Int = ImageCapture.FLASH_MODE_OFF,
+    val torchEnabled: Boolean = false,
+    val hasFlashUnit: Boolean = false,
+    val zoomRatio: Float = 1.0f,
+    val minZoomRatio: Float = 1.0f,
+    val maxZoomRatio: Float = 1.0f,
+    val exposureIndex: Int = 0,
+    val exposureRange: IntRange = 0..0,
+    val isRecording: Boolean = false,
+    val recordingDurationSec: Long = 0L,
+    val errorMessage: String? = null
+)
+
+class CameraControllerManager(
+    private val context: Context,
+    private val mediaStoreRepository: MediaStoreRepository
+) {
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "visionai-camera-analysis").apply { isDaemon = true }
+    }
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var imageAnalysis: ImageAnalysis? = null
+    private var activeRecording: Recording? = null
+    private var previewViewRef: PreviewView? = null
+
+    private val isProcessingFrame = AtomicBoolean(false)
+    @Volatile
+    private var lastAnalyzedTimestampMs: Long = 0L
+    @Volatile
+    var targetInferenceFps: Int = 6
+    @Volatile
+    var onFrameAvailable: ((Bitmap, Int, Long) -> Unit)? = null
+
+    private val _hardwareState = MutableStateFlow(CameraHardwareState())
+    val hardwareState: StateFlow<CameraHardwareState> = _hardwareState.asStateFlow()
+
+    fun bindCamera(
+        lifecycleOwner: LifecycleOwner,
+        previewView: PreviewView,
+        useBackCamera: Boolean
+    ) {
+        previewViewRef = previewView
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+
+                val selector = if (useBackCamera) {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+
+                if (!provider.hasCamera(selector)) {
+                    _hardwareState.value = _hardwareState.value.copy(
+                        isBound = false,
+                        errorMessage = "Requested camera lens is unavailable on this device."
+                    )
+                    return@addListener
+                }
+
+                val preview = Preview.Builder().build().apply {
+                    surfaceProvider = previewView.surfaceProvider
+                }
+
+                val imgCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setFlashMode(_hardwareState.value.flashMode)
+                    .build()
+
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.HD))
+                    .build()
+                val vidCapture = VideoCapture.withOutput(recorder)
+
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
+                    .apply {
+                        setAnalyzer(analysisExecutor) { imageProxy ->
+                            handleImageAnalysisFrame(imageProxy)
+                        }
+                    }
+
+                provider.unbindAll()
+                val boundCamera = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    preview,
+                    imgCapture,
+                    vidCapture,
+                    analysis
+                )
+
+                camera = boundCamera
+                imageCapture = imgCapture
+                videoCapture = vidCapture
+                imageAnalysis = analysis
+
+                val camInfo = boundCamera.cameraInfo
+                val zoomState = camInfo.zoomState.value
+                val expRange = camInfo.exposureState.exposureCompensationRange
+                _hardwareState.value = _hardwareState.value.copy(
+                    isBound = true,
+                    isBackCamera = useBackCamera,
+                    hasFlashUnit = camInfo.hasFlashUnit(),
+                    zoomRatio = zoomState?.zoomRatio ?: 1f,
+                    minZoomRatio = zoomState?.minZoomRatio ?: 1f,
+                    maxZoomRatio = zoomState?.maxZoomRatio ?: 1f,
+                    exposureIndex = camInfo.exposureState.exposureCompensationIndex,
+                    exposureRange = expRange.lower..expRange.upper,
+                    errorMessage = null
+                )
+
+                if (_hardwareState.value.torchEnabled && camInfo.hasFlashUnit()) {
+                    boundCamera.cameraControl.enableTorch(true)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Camera bind failed", e)
+                _hardwareState.value = _hardwareState.value.copy(
+                    isBound = false,
+                    errorMessage = e.localizedMessage ?: "Unable to initialize camera."
+                )
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun handleImageAnalysisFrame(imageProxy: ImageProxy) {
+        try {
+            val now = System.currentTimeMillis()
+            val minIntervalMs = (1000L / targetInferenceFps.coerceIn(1, 15))
+            if (now - lastAnalyzedTimestampMs < minIntervalMs) {
+                return
+            }
+            val callback = onFrameAvailable ?: return
+            if (!isProcessingFrame.compareAndSet(false, true)) {
+                return
+            }
+            lastAnalyzedTimestampMs = now
+            try {
+                val rawBitmap = imageProxy.toBitmap()
+                val rotation = imageProxy.imageInfo.rotationDegrees
+                val rotated = rotateBitmapIfNeeded(rawBitmap, rotation, !_hardwareState.value.isBackCamera)
+                callback(rotated, rotation, now)
+            } finally {
+                isProcessingFrame.set(false)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Frame analysis failure", t)
+        } finally {
+            imageProxy.close()
+        }
+    }
+
+    private fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Int, mirror: Boolean): Bitmap {
+        if (rotationDegrees == 0 && !mirror) return bitmap
+        val matrix = Matrix().apply {
+            if (rotationDegrees != 0) postRotate(rotationDegrees.toFloat())
+            if (mirror) postScale(-1f, 1f)
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) bitmap.recycle()
+        return transformed
+    }
+
+    fun capturePhoto(
+        onSuccess: (Uri) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val capture = imageCapture ?: run {
+            onError("Camera is not ready for photo capture.")
+            return
+        }
+
+        val (contentValues, legacyFile) = mediaStoreRepository.createImageOutputOptions()
+        val outputOptions = when {
+            contentValues != null -> ImageCapture.OutputFileOptions.Builder(
+                context.contentResolver,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                contentValues
+            ).build()
+            legacyFile != null -> ImageCapture.OutputFileOptions.Builder(legacyFile).build()
+            else -> {
+                onError("Unable to create storage target for photo.")
+                return
+            }
+        }
+
+        capture.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    val savedUri = outputFileResults.savedUri
+                        ?: legacyFile?.let { Uri.fromFile(it) }
+                    if (savedUri != null) {
+                        onSuccess(savedUri)
+                    } else {
+                        onError("Photo saved, but URI could not be resolved.")
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    Log.e(TAG, "Photo capture failed", exception)
+                    onError(exception.localizedMessage ?: "Photo capture failed.")
+                }
+            }
+        )
+    }
+
+    fun toggleVideoRecording(
+        recordAudio: Boolean,
+        onSaved: (Uri) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val existing = activeRecording
+        if (existing != null) {
+            existing.stop()
+            activeRecording = null
+            return
+        }
+
+        val capture = videoCapture ?: run {
+            onError("Video capture is not ready.")
+            return
+        }
+
+        val (contentValues, legacyFile) = mediaStoreRepository.createVideoOutputOptions()
+        var pending = when {
+            contentValues != null -> capture.output.prepareRecording(
+                context,
+                MediaStoreOutputOptions.Builder(
+                    context.contentResolver,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                ).setContentValues(contentValues).build()
+            )
+            legacyFile != null -> capture.output.prepareRecording(
+                context,
+                FileOutputOptions.Builder(legacyFile).build()
+            )
+            else -> {
+                onError("Unable to create storage target for video.")
+                return
+            }
+        }
+
+        val hasAudioPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (recordAudio && hasAudioPerm) {
+            pending = pending.withAudioEnabled()
+        }
+
+        activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            when (event) {
+                is VideoRecordEvent.Start -> {
+                    _hardwareState.value = _hardwareState.value.copy(
+                        isRecording = true,
+                        recordingDurationSec = 0L
+                    )
+                }
+                is VideoRecordEvent.Status -> {
+                    val sec = TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos)
+                    _hardwareState.value = _hardwareState.value.copy(recordingDurationSec = sec)
+                }
+                is VideoRecordEvent.Finalize -> {
+                    activeRecording = null
+                    _hardwareState.value = _hardwareState.value.copy(
+                        isRecording = false,
+                        recordingDurationSec = 0L
+                    )
+                    if (!event.hasError()) {
+                        val uri = event.outputResults.outputUri
+                        onSaved(uri)
+                    } else {
+                        onError("Video recording failed (error ${event.error}).")
+                    }
+                }
+            }
+        }
+    }
+
+    fun cycleFlashMode(): Int {
+        val next = when (_hardwareState.value.flashMode) {
+            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = next
+        _hardwareState.value = _hardwareState.value.copy(flashMode = next)
+        return next
+    }
+
+    fun toggleTorch(): Boolean {
+        val cam = camera ?: return false
+        if (!cam.cameraInfo.hasFlashUnit()) return false
+        val next = !_hardwareState.value.torchEnabled
+        cam.cameraControl.enableTorch(next)
+        _hardwareState.value = _hardwareState.value.copy(torchEnabled = next)
+        return next
+    }
+
+    fun setZoomRatio(ratio: Float) {
+        val cam = camera ?: return
+        val clamped = ratio.coerceIn(_hardwareState.value.minZoomRatio, _hardwareState.value.maxZoomRatio)
+        cam.cameraControl.setZoomRatio(clamped)
+        _hardwareState.value = _hardwareState.value.copy(zoomRatio = clamped)
+    }
+
+    fun setExposureIndex(index: Int) {
+        val cam = camera ?: return
+        val range = _hardwareState.value.exposureRange
+        val clamped = index.coerceIn(range.first, range.last)
+        cam.cameraControl.setExposureCompensationIndex(clamped)
+        _hardwareState.value = _hardwareState.value.copy(exposureIndex = clamped)
+    }
+
+    fun tapToFocus(x: Float, y: Float) {
+        val cam = camera ?: return
+        val pv = previewViewRef ?: return
+        val point = pv.meteringPointFactory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .build()
+        cam.cameraControl.startFocusAndMetering(action)
+    }
+
+    fun unbind() {
+        runCatching {
+            activeRecording?.stop()
+            activeRecording = null
+            cameraProvider?.unbindAll()
+        }
+        _hardwareState.value = _hardwareState.value.copy(isBound = false, isRecording = false)
+    }
+
+    fun shutdown() {
+        unbind()
+        runCatching { analysisExecutor.shutdown() }
+    }
+}

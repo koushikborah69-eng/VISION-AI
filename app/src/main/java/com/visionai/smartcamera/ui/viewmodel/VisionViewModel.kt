@@ -1,0 +1,602 @@
+package com.visionai.smartcamera.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.viewModelScope
+import androidx.camera.view.PreviewView
+import com.visionai.smartcamera.camera.CameraControllerManager
+import com.visionai.smartcamera.camera.CameraHardwareState
+import com.visionai.smartcamera.data.ai.CloudAiRepository
+import com.visionai.smartcamera.data.ai.CloudAiResult
+import com.visionai.smartcamera.data.ai.DisabledCloudAiRepository
+import com.visionai.smartcamera.data.media.MediaStoreRepository
+import com.visionai.smartcamera.data.model.LiteRtObjectDetector
+import com.visionai.smartcamera.data.model.ModelRepository
+import com.visionai.smartcamera.data.ocr.MlKitOcrEngine
+import com.visionai.smartcamera.data.preferences.SettingsRepository
+import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
+import com.visionai.smartcamera.data.voice.VoiceAssistantState
+import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
+import com.visionai.smartcamera.domain.logic.DashcamKinematicsEngine
+import com.visionai.smartcamera.domain.logic.ObjectTracker
+import com.visionai.smartcamera.domain.logic.SceneUnderstandingEngine
+import com.visionai.smartcamera.domain.logic.VoiceCommand
+import com.visionai.smartcamera.domain.logic.VoiceCommandParser
+import com.visionai.smartcamera.domain.model.AppSettings
+import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
+import com.visionai.smartcamera.domain.model.CapturedMediaItem
+import com.visionai.smartcamera.domain.model.DashcamHazard
+import com.visionai.smartcamera.domain.model.InstalledModelInfo
+import com.visionai.smartcamera.domain.model.ModelStatus
+import com.visionai.smartcamera.domain.model.OcrScanResult
+import com.visionai.smartcamera.domain.model.OcrScriptFilter
+import com.visionai.smartcamera.domain.model.PrivacySettings
+import com.visionai.smartcamera.domain.model.SceneAnalysis
+import com.visionai.smartcamera.domain.model.SceneEnvironment
+import com.visionai.smartcamera.domain.model.TrackedObject
+import com.visionai.smartcamera.domain.model.VehicleTelemetry
+import com.visionai.smartcamera.domain.model.VoiceSettings
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+private const val TAG = "VisionViewModel"
+
+sealed interface NavigationCommand {
+    data object OpenCamera : NavigationCommand
+    data object OpenDashcam : NavigationCommand
+    data object OpenOcr : NavigationCommand
+}
+
+class VisionViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext: Context = application.applicationContext
+    val settingsRepository = SettingsRepository(appContext)
+    val modelRepository = ModelRepository(appContext)
+    val mediaStoreRepository = MediaStoreRepository(appContext)
+    private val objectDetector = LiteRtObjectDetector()
+    private val ocrEngine = MlKitOcrEngine()
+    private val cloudAiRepository: CloudAiRepository = DisabledCloudAiRepository()
+    private val voiceAssistant = HindiVoiceAssistant(appContext)
+    private val cameraManager = CameraControllerManager(appContext, mediaStoreRepository)
+
+    private val tracker = ObjectTracker()
+    private val deduplicator = AnnouncementDeduplicator()
+    private val dashcamEngine = DashcamKinematicsEngine()
+
+    val appSettings: StateFlow<AppSettings> = settingsRepository.appSettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val voiceSettings: StateFlow<VoiceSettings> = settingsRepository.voiceSettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VoiceSettings())
+
+    val privacySettings: StateFlow<PrivacySettings> = settingsRepository.privacySettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PrivacySettings())
+
+    val calibrationConfig: StateFlow<CameraCalibrationConfig> = settingsRepository.calibrationConfig
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CameraCalibrationConfig())
+
+    val cameraState: StateFlow<CameraHardwareState> = cameraManager.hardwareState
+    val voiceState: StateFlow<VoiceAssistantState> = voiceAssistant.state
+
+    private val _modelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NotInstalled)
+    val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
+
+    private val _installedModels = MutableStateFlow<List<InstalledModelInfo>>(emptyList())
+    val installedModels: StateFlow<List<InstalledModelInfo>> = _installedModels.asStateFlow()
+
+    private val _isScanningEnabled = MutableStateFlow(true)
+    val isScanningEnabled: StateFlow<Boolean> = _isScanningEnabled.asStateFlow()
+
+    private val _trackedObjects = MutableStateFlow<List<TrackedObject>>(emptyList())
+    val trackedObjects: StateFlow<List<TrackedObject>> = _trackedObjects.asStateFlow()
+
+    private val _sceneAnalysis = MutableStateFlow(
+        SceneAnalysis(
+            environment = SceneEnvironment.UNKNOWN,
+            peopleCount = 0,
+            vehicleCount = 0,
+            totalObjects = 0,
+            visibleLabels = emptyList(),
+            spatialRelationships = emptyList(),
+            activityHypotheses = emptyList(),
+            isModelActive = false,
+            timestampMs = 0L
+        )
+    )
+    val sceneAnalysis: StateFlow<SceneAnalysis> = _sceneAnalysis.asStateFlow()
+
+    private val _vehicleTelemetries = MutableStateFlow<List<VehicleTelemetry>>(emptyList())
+    val vehicleTelemetries: StateFlow<List<VehicleTelemetry>> = _vehicleTelemetries.asStateFlow()
+
+    private val _dashcamHazards = MutableStateFlow<List<DashcamHazard>>(emptyList())
+    val dashcamHazards: StateFlow<List<DashcamHazard>> = _dashcamHazards.asStateFlow()
+
+    private val _measuredFps = MutableStateFlow(0f)
+    val measuredFps: StateFlow<Float> = _measuredFps.asStateFlow()
+
+    private val _ocrResult = MutableStateFlow<OcrScanResult?>(null)
+    val ocrResult: StateFlow<OcrScanResult?> = _ocrResult.asStateFlow()
+
+    private val _ocrScriptFilter = MutableStateFlow(OcrScriptFilter.BOTH)
+    val ocrScriptFilter: StateFlow<OcrScriptFilter> = _ocrScriptFilter.asStateFlow()
+
+    private val _ocrBusy = MutableStateFlow(false)
+    val ocrBusy: StateFlow<Boolean> = _ocrBusy.asStateFlow()
+
+    private val _ocrLiveMode = MutableStateFlow(false)
+    val ocrLiveMode: StateFlow<Boolean> = _ocrLiveMode.asStateFlow()
+
+    private val _mediaItems = MutableStateFlow<List<CapturedMediaItem>>(emptyList())
+    val mediaItems: StateFlow<List<CapturedMediaItem>> = _mediaItems.asStateFlow()
+
+    private val _cloudAiMessage = MutableStateFlow<String?>(null)
+    val cloudAiMessage: StateFlow<String?> = _cloudAiMessage.asStateFlow()
+
+    private val _statusToast = MutableStateFlow<String?>(null)
+    val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
+
+    private val _navCommands = MutableSharedFlow<NavigationCommand>(extraBufferCapacity = 4)
+    val navCommands: SharedFlow<NavigationCommand> = _navCommands.asSharedFlow()
+
+    @Volatile
+    private var latestFrameBitmap: Bitmap? = null
+    @Volatile
+    private var latestFrameRotation: Int = 0
+    @Volatile
+    private var lastFrameTickMs: Long = 0L
+
+    init {
+        viewModelScope.launch {
+            combine(settingsRepository.activeModelId, appSettings) { modelId, settings ->
+                cameraManager.targetInferenceFps = settings.inferenceFps
+                modelId to settings.useGpuAcceleration
+            }.collect { (modelId, useGpu) ->
+                refreshAndLoadModels(modelId, useGpu)
+            }
+        }
+        refreshGallery()
+        setupCameraFrameCallback()
+    }
+
+    private fun setupCameraFrameCallback() {
+        cameraManager.onFrameAvailable = { bitmap, rotation, timestampMs ->
+            val prevTick = lastFrameTickMs
+            if (prevTick > 0L && timestampMs > prevTick) {
+                val instantFps = 1000f / (timestampMs - prevTick)
+                _measuredFps.value = (_measuredFps.value * 0.7f) + (instantFps * 0.3f)
+            }
+            lastFrameTickMs = timestampMs
+
+            val oldBitmap = latestFrameBitmap
+            latestFrameBitmap = bitmap
+            latestFrameRotation = rotation
+            if (oldBitmap != null && oldBitmap !== bitmap && !oldBitmap.isRecycled) {
+                oldBitmap.recycle()
+            }
+
+            viewModelScope.launch {
+                processFrame(bitmap, rotation, timestampMs)
+            }
+        }
+    }
+
+    private suspend fun processFrame(bitmap: Bitmap, rotation: Int, timestampMs: Long) {
+        if (_ocrLiveMode.value && !_ocrBusy.value) {
+            runOcrOnBitmap(bitmap, rotation)
+        }
+
+        val currentStatus = _modelStatus.value
+        val modelReady = currentStatus is ModelStatus.Ready
+        if (!_isScanningEnabled.value || !modelReady) {
+            _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
+                tracks = emptyList(),
+                isModelActive = modelReady,
+                timestampMs = timestampMs
+            )
+            return
+        }
+
+        val settings = appSettings.value
+        val detections = objectDetector.detect(
+            bitmap = bitmap,
+            confidenceThreshold = settings.confidenceThreshold,
+            maxDetections = settings.maxDetections,
+            timestampMs = timestampMs
+        )
+        val tracks = tracker.update(detections, timestampMs)
+        _trackedObjects.value = tracks
+        _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
+            tracks = tracks,
+            isModelActive = true,
+            timestampMs = timestampMs
+        )
+
+        val cal = calibrationConfig.value.copy(
+            frameWidthPx = bitmap.width,
+            frameHeightPx = bitmap.height
+        )
+        val (telemetries, hazards) = dashcamEngine.analyze(tracks, cal, timestampMs)
+        _vehicleTelemetries.value = telemetries
+        _dashcamHazards.value = hazards
+
+        val vSettings = voiceSettings.value
+        if (vSettings.ttsEnabled && vSettings.autoAnnounceScene) {
+            val freshTracks = deduplicator.filterForAnnouncement(
+                tracks = tracks,
+                nowMs = timestampMs,
+                cooldownMs = vSettings.announcementCooldownSec * 1000L
+            )
+            if (freshTracks.isNotEmpty()) {
+                val sentence = VoiceCommandParser.buildHindiSceneAnnouncement(freshTracks, isModelActive = true)
+                voiceAssistant.speak(sentence, vSettings.speechRate, vSettings.preferHindiLanguage)
+            }
+        }
+    }
+
+    fun refreshAndLoadModels(activeModelId: String? = null, useGpu: Boolean = appSettings.value.useGpuAcceleration) {
+        viewModelScope.launch {
+            _modelStatus.value = ModelStatus.Loading
+            val models = modelRepository.listModels(activeModelId)
+            _installedModels.value = models
+            val active = models.firstOrNull { it.isActive } ?: models.firstOrNull()
+            if (active == null) {
+                _modelStatus.value = ModelStatus.NotInstalled
+                _trackedObjects.value = emptyList()
+                return@launch
+            }
+            if (!active.isValidFlatBuffer) {
+                _modelStatus.value = ModelStatus.Error("Selected model '${active.fileName}' is not a valid TFLite FlatBuffer.")
+                return@launch
+            }
+            _modelStatus.value = objectDetector.loadModel(
+                modelPath = active.path,
+                preferGpu = useGpu,
+                targetInputWidth = active.inputWidth,
+                targetInputHeight = active.inputHeight
+            )
+        }
+    }
+
+    fun importModel(uri: Uri) {
+        viewModelScope.launch {
+            modelRepository.importModelFromUri(uri)
+                .onSuccess { imported ->
+                    settingsRepository.setActiveModelId(imported.id)
+                    _statusToast.value = "Model imported: ${imported.fileName}"
+                }
+                .onFailure { err ->
+                    _statusToast.value = err.localizedMessage ?: "Failed to import model."
+                }
+        }
+    }
+
+    fun selectActiveModel(model: InstalledModelInfo) {
+        viewModelScope.launch {
+            settingsRepository.setActiveModelId(model.id)
+        }
+    }
+
+    fun deleteModel(model: InstalledModelInfo) {
+        viewModelScope.launch {
+            if (modelRepository.deleteLocalModel(model)) {
+                if (model.isActive) {
+                    settingsRepository.setActiveModelId(null)
+                }
+                refreshAndLoadModels()
+                _statusToast.value = "Deleted ${model.fileName}"
+            } else {
+                _statusToast.value = "Cannot delete bundled model."
+            }
+        }
+    }
+
+    fun bindCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView, useBackCamera: Boolean = cameraState.value.isBackCamera) {
+        cameraManager.bindCamera(lifecycleOwner, previewView, useBackCamera)
+    }
+
+    fun unbindCamera() {
+        cameraManager.unbind()
+    }
+
+    fun switchCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
+        val nextBack = !cameraState.value.isBackCamera
+        cameraManager.bindCamera(lifecycleOwner, previewView, nextBack)
+    }
+
+    fun cycleFlash() {
+        cameraManager.cycleFlashMode()
+    }
+
+    fun toggleTorch() {
+        cameraManager.toggleTorch()
+    }
+
+    fun setZoom(ratio: Float) {
+        cameraManager.setZoomRatio(ratio)
+    }
+
+    fun setExposure(index: Int) {
+        cameraManager.setExposureIndex(index)
+    }
+
+    fun tapToFocus(x: Float, y: Float) {
+        cameraManager.tapToFocus(x, y)
+    }
+
+    fun toggleScanning(enabled: Boolean = !_isScanningEnabled.value) {
+        _isScanningEnabled.value = enabled
+        if (!enabled) {
+            _trackedObjects.value = emptyList()
+            tracker.reset()
+        }
+    }
+
+    fun capturePhoto() {
+        cameraManager.capturePhoto(
+            onSuccess = { uri ->
+                _statusToast.value = "Photo saved to VISION AI gallery"
+                refreshGallery()
+                if (voiceSettings.value.ttsEnabled) {
+                    voiceAssistant.speak("Sir, photo save ho gayi hai.", voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+                }
+                Log.d(TAG, "Captured photo: $uri")
+            },
+            onError = { err ->
+                _statusToast.value = err
+            }
+        )
+    }
+
+    fun toggleVideoRecording() {
+        cameraManager.toggleVideoRecording(
+            recordAudio = privacySettings.value.recordAudioInVideo,
+            onSaved = {
+                _statusToast.value = "Video saved to VISION AI gallery"
+                refreshGallery()
+            },
+            onError = { err ->
+                _statusToast.value = err
+            }
+        )
+    }
+
+    fun setOcrScriptFilter(filter: OcrScriptFilter) {
+        _ocrScriptFilter.value = filter
+    }
+
+    fun toggleLiveOcr(enabled: Boolean) {
+        _ocrLiveMode.value = enabled
+    }
+
+    fun scanLatestFrameOcr() {
+        val frame = latestFrameBitmap
+        if (frame == null || frame.isRecycled) {
+            _statusToast.value = "No live camera frame available yet. Point camera or pick a photo."
+            return
+        }
+        viewModelScope.launch {
+            runOcrOnBitmap(frame, 0)
+        }
+    }
+
+    fun scanPhotoUriOcr(uri: Uri) {
+        viewModelScope.launch {
+            _ocrBusy.value = true
+            ocrEngine.recognizeFromUri(appContext, uri, _ocrScriptFilter.value)
+                .onSuccess { result ->
+                    _ocrResult.value = result
+                    if (result.fullText.isBlank()) {
+                        _statusToast.value = "No readable Hindi or English text detected in photo."
+                    }
+                }
+                .onFailure { err ->
+                    _statusToast.value = err.localizedMessage ?: "OCR failed."
+                }
+            _ocrBusy.value = false
+        }
+    }
+
+    private suspend fun runOcrOnBitmap(bitmap: Bitmap, rotation: Int) {
+        _ocrBusy.value = true
+        ocrEngine.recognizeFromBitmap(bitmap, rotation, _ocrScriptFilter.value)
+            .onSuccess { result ->
+                _ocrResult.value = result
+            }
+            .onFailure { err ->
+                Log.e(TAG, "OCR error", err)
+            }
+        _ocrBusy.value = false
+    }
+
+    fun speakOcrResult() {
+        val text = _ocrResult.value?.fullText.orEmpty()
+        if (text.isBlank()) {
+            _statusToast.value = "No extracted text to read aloud."
+            return
+        }
+        voiceAssistant.speak(text, voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+    }
+
+    fun announceSceneInHindi() {
+        val isReady = _modelStatus.value is ModelStatus.Ready
+        val message = VoiceCommandParser.buildHindiSceneAnnouncement(_trackedObjects.value, isReady)
+        voiceAssistant.speak(message, voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+        _statusToast.value = message
+    }
+
+    fun testHindiVoice() {
+        voiceAssistant.speak(
+            "Namaste Sir, VISION AI offline Hindi voice assistant taiyaar hai.",
+            voiceSettings.value.speechRate,
+            voiceSettings.value.preferHindiLanguage
+        )
+    }
+
+    fun startVoiceCommandListening(
+        onSwitchCameraRequested: () -> Unit
+    ) {
+        voiceAssistant.startListening(voiceSettings.value.preferHindiLanguage) { spoken ->
+            handleParsedVoiceCommand(VoiceCommandParser.parse(spoken), onSwitchCameraRequested)
+        }
+    }
+
+    fun stopVoiceCommandListening() {
+        voiceAssistant.stopListening()
+    }
+
+    private fun handleParsedVoiceCommand(
+        command: VoiceCommand,
+        onSwitchCameraRequested: () -> Unit
+    ) {
+        val vs = voiceSettings.value
+        val isReady = _modelStatus.value is ModelStatus.Ready
+        when (command) {
+            VoiceCommand.OpenCamera -> {
+                _navCommands.tryEmit(NavigationCommand.OpenCamera)
+                voiceAssistant.speak("Sir, camera khul raha hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.CapturePhoto -> capturePhoto()
+            VoiceCommand.StartVideoRecording -> {
+                if (!cameraState.value.isRecording) toggleVideoRecording()
+                voiceAssistant.speak("Sir, video recording shuru ho rahi hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.StopVideoRecording -> {
+                if (cameraState.value.isRecording) toggleVideoRecording()
+                voiceAssistant.speak("Sir, video recording band kar di gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.DescribeFrontScene -> announceSceneInHindi()
+            VoiceCommand.CountVehicles -> {
+                val reply = VoiceCommandParser.buildHindiVehicleCountResponse(_trackedObjects.value, isReady)
+                voiceAssistant.speak(reply, vs.speechRate, vs.preferHindiLanguage)
+                _statusToast.value = reply
+            }
+            VoiceCommand.EnableDashcamMode -> {
+                _navCommands.tryEmit(NavigationCommand.OpenDashcam)
+                voiceAssistant.speak("Sir, dashcam mode chalu kiya ja raha hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.OpenOcrScanner -> {
+                _navCommands.tryEmit(NavigationCommand.OpenOcr)
+                voiceAssistant.speak("Sir, OCR text scanner khul raha hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.StopScanning -> {
+                toggleScanning(false)
+                voiceAssistant.speak("Sir, live scanning band kar di gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.StartScanning -> {
+                toggleScanning(true)
+                voiceAssistant.speak("Sir, live scanning shuru ho gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.SwitchCamera -> {
+                onSwitchCameraRequested()
+                voiceAssistant.speak("Sir, camera badla ja raha hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            VoiceCommand.ToggleFlash -> {
+                cycleFlash()
+                voiceAssistant.speak("Sir, flash mode badal diya gaya hai.", vs.speechRate, vs.preferHindiLanguage)
+            }
+            is VoiceCommand.Unrecognized -> {
+                _statusToast.value = "Command not matched: \"${command.rawText}\""
+            }
+        }
+    }
+
+    fun requestCloudSceneDescription() {
+        viewModelScope.launch {
+            val res = cloudAiRepository.describeScene(
+                context = appContext,
+                optIn = privacySettings.value.cloudAiOptIn,
+                sceneAnalysis = _sceneAnalysis.value,
+                frameBitmap = latestFrameBitmap
+            )
+            _cloudAiMessage.value = when (res) {
+                is CloudAiResult.Available -> res.responseText
+                is CloudAiResult.Disabled -> res.reason
+                is CloudAiResult.Error -> res.message
+            }
+        }
+    }
+
+    fun askCloudQuestion(question: String) {
+        if (question.isBlank()) return
+        viewModelScope.launch {
+            val res = cloudAiRepository.askQuestion(
+                context = appContext,
+                optIn = privacySettings.value.cloudAiOptIn,
+                prompt = question,
+                sceneAnalysis = _sceneAnalysis.value
+            )
+            _cloudAiMessage.value = when (res) {
+                is CloudAiResult.Available -> res.responseText
+                is CloudAiResult.Disabled -> res.reason
+                is CloudAiResult.Error -> res.message
+            }
+        }
+    }
+
+    fun refreshGallery() {
+        viewModelScope.launch {
+            _mediaItems.value = mediaStoreRepository.loadCapturedMedia()
+        }
+    }
+
+    fun deleteMediaItem(item: CapturedMediaItem) {
+        viewModelScope.launch {
+            if (mediaStoreRepository.deleteMedia(item)) {
+                _statusToast.value = "Deleted ${item.displayName}"
+                refreshGallery()
+            } else {
+                _statusToast.value = "Unable to delete ${item.displayName}"
+            }
+        }
+    }
+
+    fun createShareMediaIntent(item: CapturedMediaItem): Intent =
+        mediaStoreRepository.buildShareIntent(item)
+
+    fun createShareTextIntent(text: String): Intent =
+        mediaStoreRepository.buildShareTextIntent(text)
+
+    fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch { settingsRepository.updateAppSettings(transform) }
+    }
+
+    fun updateVoiceSettings(transform: (VoiceSettings) -> VoiceSettings) {
+        viewModelScope.launch { settingsRepository.updateVoiceSettings(transform) }
+    }
+
+    fun updatePrivacySettings(transform: (PrivacySettings) -> PrivacySettings) {
+        viewModelScope.launch { settingsRepository.updatePrivacySettings(transform) }
+    }
+
+    fun updateCalibration(config: CameraCalibrationConfig) {
+        viewModelScope.launch { settingsRepository.updateCalibration(config) }
+    }
+
+    fun clearToast() {
+        _statusToast.value = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cameraManager.shutdown()
+        voiceAssistant.shutdown()
+        ocrEngine.close()
+        objectDetector.shutdown()
+        latestFrameBitmap?.let { if (!it.isRecycled) it.recycle() }
+        latestFrameBitmap = null
+    }
+}

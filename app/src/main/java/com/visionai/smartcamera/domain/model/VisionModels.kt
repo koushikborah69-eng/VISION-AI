@@ -1,0 +1,180 @@
+package com.visionai.smartcamera.domain.model
+
+data class NormalizedBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val centerX: Float get() = (left + right) * 0.5f
+    val centerY: Float get() = (top + bottom) * 0.5f
+    val area: Float get() = width * height
+
+    fun clamped(): NormalizedBox = NormalizedBox(
+        left = left.coerceIn(0f, 1f),
+        top = top.coerceIn(0f, 1f),
+        right = right.coerceIn(0f, 1f),
+        bottom = bottom.coerceIn(0f, 1f)
+    )
+
+    fun iou(other: NormalizedBox): Float {
+        val interLeft = maxOf(left, other.left)
+        val interTop = maxOf(top, other.top)
+        val interRight = minOf(right, other.right)
+        val interBottom = minOf(bottom, other.bottom)
+        val interArea = (interRight - interLeft).coerceAtLeast(0f) *
+            (interBottom - interTop).coerceAtLeast(0f)
+        val unionArea = area + other.area - interArea
+        return if (unionArea > 0f) interArea / unionArea else 0f
+    }
+}
+
+data class DetectedObject(
+    val label: String,
+    val category: ObjectCategory,
+    val confidence: Float,
+    val boundingBox: NormalizedBox,
+    val timestampMs: Long
+)
+
+data class TrackedObject(
+    val trackId: Int,
+    val label: String,
+    val category: ObjectCategory,
+    val confidence: Float,
+    val boundingBox: NormalizedBox,
+    val firstSeenMs: Long,
+    val lastSeenMs: Long,
+    val consecutiveHits: Int,
+    val missedFrames: Int = 0,
+    val velocityXPerSec: Float = 0f,
+    val velocityYPerSec: Float = 0f
+)
+
+enum class SceneEnvironment(val displayLabel: String, val hindiLabel: String) {
+    INDOOR("Indoor Environment", "band kamra ya indoor vatavaran"),
+    OUTDOOR("Outdoor Environment", "khula bahari vatavaran"),
+    ROAD_TRAFFIC("Road & Traffic", "sadak aur traffic"),
+    UNKNOWN("Unclassified Scene", "aspasht drishya")
+}
+
+data class SceneAnalysis(
+    val environment: SceneEnvironment,
+    val peopleCount: Int,
+    val vehicleCount: Int,
+    val totalObjects: Int,
+    val visibleLabels: List<String>,
+    val spatialRelationships: List<String>,
+    val activityHypotheses: List<String>,
+    val isModelActive: Boolean,
+    val timestampMs: Long
+)
+
+enum class HazardSeverity { INFO, WARNING, CRITICAL }
+
+data class DashcamHazard(
+    val id: String,
+    val title: String,
+    val description: String,
+    val severity: HazardSeverity,
+    val trackId: Int? = null,
+    val estimatedDistanceMeters: Float? = null
+)
+
+data class VehicleTelemetry(
+    val trackId: Int,
+    val label: String,
+    val category: ObjectCategory,
+    val confidence: Float,
+    val boundingBox: NormalizedBox,
+    val estimatedDistanceMeters: Float?,
+    val isDistanceEstimated: Boolean,
+    val estimatedSpeedKmh: Float?,
+    val isSpeedAvailable: Boolean,
+    val speedStatusNote: String
+)
+
+data class CameraCalibrationConfig(
+    val isCalibrated: Boolean = false,
+    val focalLengthPx: Float = 0f,
+    val cameraHeightMeters: Float = 1.25f,
+    val egoSpeedMetersPerSec: Float = 0f,
+    val frameWidthPx: Int = 640,
+    val frameHeightPx: Int = 480
+)
+
+enum class OcrScriptFilter(val displayName: String) {
+    ENGLISH("English"),
+    HINDI("Hindi"),
+    BOTH("Hindi + English")
+}
+
+data class OcrTextBlock(
+    val text: String,
+    val languageHint: String,
+    val boundingBox: NormalizedBox? = null
+)
+
+data class OcrScanResult(
+    val fullText: String,
+    val blocks: List<OcrTextBlock>,
+    val scriptFilter: OcrScriptFilter,
+    val timestampMs: Long
+)
+
+sealed interface ModelStatus {
+    data object NotInstalled : ModelStatus
+    data object Loading : ModelStatus
+    data class Ready(val accelerator: String, val inputWidth: Int, val inputHeight: Int) : ModelStatus
+    data class Error(val message: String) : ModelStatus
+}
+
+data class InstalledModelInfo(
+    val id: String,
+    val name: String,
+    val fileName: String,
+    val path: String,
+    val source: String,
+    val sizeBytes: Long,
+    val inputWidth: Int = 300,
+    val inputHeight: Int = 300,
+    val isQuantized: Boolean = true,
+    val isActive: Boolean = false,
+    val isValidFlatBuffer: Boolean = false
+)
+
+data class AppSettings(
+    val inferenceFps: Int = 6,
+    val confidenceThreshold: Float = 0.45f,
+    val maxDetections: Int = 12,
+    val useGpuAcceleration: Boolean = true,
+    val autoSaveDashcamAlerts: Boolean = false,
+    val hudGridEnabled: Boolean = true
+)
+
+data class VoiceSettings(
+    val ttsEnabled: Boolean = true,
+    val autoAnnounceScene: Boolean = false,
+    val announcementCooldownSec: Int = 8,
+    val voiceCommandsEnabled: Boolean = false,
+    val speechRate: Float = 1.0f,
+    val preferHindiLanguage: Boolean = true
+)
+
+data class PrivacySettings(
+    val cloudAiOptIn: Boolean = false,
+    val saveTelemetryOverlays: Boolean = false,
+    val recordAudioInVideo: Boolean = true,
+    val retainDebugLogs: Boolean = false
+)
+
+data class CapturedMediaItem(
+    val uriString: String,
+    val displayName: String,
+    val isVideo: Boolean,
+    val dateAddedSec: Long,
+    val sizeBytes: Long,
+    val durationMs: Long = 0L
+)

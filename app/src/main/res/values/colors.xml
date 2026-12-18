@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vision_bg">#FF05070D</color>
+    <color name="vision_navy">#FF0A1120</color>
+    <color name="vision_cyan">#FF00E5FF</color>
+    <color name="vision_blue">#FF2979FF</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

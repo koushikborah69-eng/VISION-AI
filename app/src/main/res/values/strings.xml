@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">VISION AI</string>
+    <string name="tagline_subtitle">OFFLINE-FIRST NEURAL SMART CAMERA</string>
+    <string name="camera_permission_title">Camera Access Required</string>
+    <string name="camera_permission_rationale">VISION AI needs camera access to display the live viewfinder, run on-device LiteRT object detection, scan Hindi and English text with OCR, and capture photos or dashcam video. Frames stay on your device.</string>
+    <string name="grant_camera_permission">Enable Camera</string>
+    <string name="open_app_settings">Open System Settings</string>
+    <string name="mic_permission_rationale">Microphone permission is needed only when you enable voice commands or audio in video recording.</string>
+    <string name="cloud_ai_disabled_notice">Optional Cloud AI is disabled (Firebase AI Logic not configured). All on-device camera, LiteRT detection, OCR, tracking, and Hindi TTS work offline.</string>
+    <string name="model_missing_notice">No active LiteRT (.tflite) object detection model installed. Open Model Management to import a compatible SSD MobileNet or EfficientDet-Lite model.</string>
+</resources>

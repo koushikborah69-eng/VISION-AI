@@ -1,0 +1,6 @@
+{
+  "name": "VISION AI",
+  "description": "AI Smart Camera with live object detection, scene understanding, dashcam mode, Hindi voice assistant, and OCR scanner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
