@@ -29,24 +29,31 @@ import com.visionai.smartcamera.data.ocr.MlKitOcrEngine
 import com.visionai.smartcamera.data.preferences.SettingsRepository
 import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
+import com.visionai.smartcamera.domain.logic.AlertPriority
 import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
 import com.visionai.smartcamera.domain.logic.CameraMotionEstimator
 import com.visionai.smartcamera.domain.logic.DashcamKinematicsEngine
+import com.visionai.smartcamera.domain.logic.HorizonState
+import com.visionai.smartcamera.domain.logic.LongRangeRoiMerger
 import com.visionai.smartcamera.domain.logic.MemoryEventRecorder
 import com.visionai.smartcamera.domain.logic.MemoryQueryEngine
 import com.visionai.smartcamera.domain.logic.MemoryQueryResult
 import com.visionai.smartcamera.domain.logic.ObjectTracker
+import com.visionai.smartcamera.domain.logic.PerClassCooldowns
 import com.visionai.smartcamera.domain.logic.SceneUnderstandingEngine
+import com.visionai.smartcamera.domain.logic.VoiceAlertQueue
 import com.visionai.smartcamera.domain.logic.VoiceCommand
 import com.visionai.smartcamera.domain.logic.VoiceCommandParser
 import com.visionai.smartcamera.domain.model.AppSettings
 import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.CapturedMediaItem
 import com.visionai.smartcamera.domain.model.DashcamHazard
+import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.InstalledModelInfo
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.OcrScanResult
 import com.visionai.smartcamera.domain.model.OcrScriptFilter
+import com.visionai.smartcamera.domain.model.PerformancePreset
 import com.visionai.smartcamera.domain.model.PrivacySettings
 import com.visionai.smartcamera.domain.model.SceneAnalysis
 import com.visionai.smartcamera.domain.model.SceneConditionMetrics
@@ -54,6 +61,9 @@ import com.visionai.smartcamera.domain.model.SceneEnvironment
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
 import com.visionai.smartcamera.domain.model.VoiceSettings
+import com.visionai.smartcamera.sensors.DeviceHealthMonitor
+import com.visionai.smartcamera.sensors.DeviceHealthState
+import com.visionai.smartcamera.sensors.DeviceSensorMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +77,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +115,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val cloudAiRepository: CloudAiRepository = DisabledCloudAiRepository()
     private val voiceAssistant = HindiVoiceAssistant(appContext)
     private val cameraManager = CameraControllerManager(appContext, mediaStoreRepository)
+    private val sensorMonitor = DeviceSensorMonitor(appContext)
+    private val healthMonitor = DeviceHealthMonitor(appContext)
+    private val voiceAlertQueue = VoiceAlertQueue()
 
     private val tracker = ObjectTracker(
         iouMatchThreshold = 0.25f,
@@ -142,6 +158,26 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     val cameraState: StateFlow<CameraHardwareState> = cameraManager.hardwareState
     val voiceState: StateFlow<VoiceAssistantState> = voiceAssistant.state
+    val horizonState: StateFlow<HorizonState> = sensorMonitor.horizonState
+    val deviceHealth: StateFlow<DeviceHealthState> = healthMonitor.healthState
+
+    val previousModelId: StateFlow<String?> = settingsRepository.previousModelId
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val perModeModels: StateFlow<Triple<String?, String?, String?>> = settingsRepository.perModeModelIds
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Triple(null, null, null))
+
+    private val _activeHudMode = MutableStateFlow(HudMode.DASHCAM)
+    val activeHudMode: StateFlow<HudMode> = _activeHudMode.asStateFlow()
+
+    private val _benchmarkResultMs = MutableStateFlow<Long?>(null)
+    val benchmarkResultMs: StateFlow<Long?> = _benchmarkResultMs.asStateFlow()
+
+    private val _benchmarkRunning = MutableStateFlow(false)
+    val benchmarkRunning: StateFlow<Boolean> = _benchmarkRunning.asStateFlow()
+
+    @Volatile
+    private var lastOcrTickMs: Long = 0L
 
     private val _modelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NotInstalled)
     val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
@@ -245,10 +281,29 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private var lastFrameTickMs: Long = 0L
 
     init {
+        sensorMonitor.start()
+        healthMonitor.start()
         viewModelScope.launch {
-            combine(settingsRepository.activeModelId, appSettings) { modelId, settings ->
-                cameraManager.targetInferenceFps = settings.inferenceFps
-                modelId to settings.useGpuAcceleration
+            combine(
+                settingsRepository.activeModelId,
+                appSettings,
+                deviceHealth,
+                _activeHudMode,
+                perModeModels
+            ) { globalModelId, settings, health, hudMode, modeModels ->
+                val effectiveFps = if (settings.thermalAutoThrottle) {
+                    minOf(settings.inferenceFps, health.recommendedMaxFps)
+                } else {
+                    settings.inferenceFps
+                }
+                cameraManager.targetInferenceFps = effectiveFps.coerceIn(1, 15)
+                val effectiveModelId = when (hudMode) {
+                    HudMode.DASHBOARD -> modeModels.first ?: globalModelId
+                    HudMode.DASHCAM -> modeModels.second ?: globalModelId
+                    HudMode.OCR_SCAN -> modeModels.third ?: globalModelId
+                }
+                val allowGpu = settings.useGpuAcceleration && !(settings.thermalAutoThrottle && health.forceCpuFallback)
+                effectiveModelId to allowGpu
             }
                 .distinctUntilChanged()
                 .collect { (modelId, useGpu) ->
@@ -312,7 +367,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         frameWidth: Int = bitmap.width,
         frameHeight: Int = bitmap.height
     ) {
-        if (_ocrLiveMode.value && !_ocrBusy.value) {
+        val shouldRunLiveOcr = (_ocrLiveMode.value || _activeHudMode.value == HudMode.OCR_SCAN) &&
+            !_ocrBusy.value && (timestampMs - lastOcrTickMs) >= 950L
+        if (shouldRunLiveOcr) {
+            lastOcrTickMs = timestampMs
             runOcrOnBitmap(bitmap, rotation)
         }
 
@@ -329,28 +387,69 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val settings = appSettings.value
-        val result = objectDetector.detect(
+        val fullResult = objectDetector.detect(
             bitmap = bitmap,
             confidenceThreshold = settings.confidenceThreshold,
             maxDetections = settings.maxDetections,
             timestampMs = timestampMs
         )
-        _lastInferenceMs.value = result.inferenceTimeMs
-        _framesAnalyzed.value = _framesAnalyzed.value + 1L
-        _topRawScore.value = result.topRawScore
-        _topRawLabel.value = result.topRawLabel
-        _lastInferenceError.value = result.errorMessage
+        var combinedDetections = fullResult.detections
+        var totalInferenceMs = fullResult.inferenceTimeMs
 
-        if (result.errorMessage != null) {
+        // Optional Long-Range center-ROI zoomed crop pass for distant vehicles, people & signs
+        if (settings.longRangeRoiEnabled && fullResult.errorMessage == null && !bitmap.isRecycled && bitmap.width >= 320 && bitmap.height >= 240) {
+            val roi = LongRangeRoiMerger.defaultCenterRoi(horizonState.value.horizonYRatio)
+            val cropLeft = (roi.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+            val cropTop = (roi.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+            val cropW = (roi.width * bitmap.width).toInt().coerceIn(1, bitmap.width - cropLeft)
+            val cropH = (roi.height * bitmap.height).toInt().coerceIn(1, bitmap.height - cropTop)
+            val cropBitmap = runCatching { Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH) }.getOrNull()
+            if (cropBitmap != null) {
+                try {
+                    val roiRes = objectDetector.detect(
+                        bitmap = cropBitmap,
+                        confidenceThreshold = (settings.confidenceThreshold - 0.08f).coerceAtLeast(0.28f),
+                        maxDetections = settings.maxDetections,
+                        timestampMs = timestampMs
+                    )
+                    totalInferenceMs += roiRes.inferenceTimeMs
+                    if (roiRes.errorMessage == null) {
+                        combinedDetections = LongRangeRoiMerger.mergeWithFullFrame(
+                            fullFrameDetections = fullResult.detections,
+                            roiDetections = roiRes.detections,
+                            roi = roi,
+                            maxDetections = settings.maxDetections
+                        )
+                    }
+                } finally {
+                    if (!cropBitmap.isRecycled) cropBitmap.recycle()
+                }
+            }
+        }
+
+        _lastInferenceMs.value = totalInferenceMs
+        _framesAnalyzed.value = _framesAnalyzed.value + 1L
+        _topRawScore.value = fullResult.topRawScore
+        _topRawLabel.value = fullResult.topRawLabel
+        _lastInferenceError.value = fullResult.errorMessage
+
+        if (fullResult.errorMessage != null) {
             clearLiveDetections()
             return
         }
 
-        val tracks = tracker.update(result.detections, timestampMs)
+        val tracks = tracker.update(combinedDetections, timestampMs)
         val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
-        val cal = calibrationConfig.value.copy(
+        val rawCal = calibrationConfig.value
+        sensorMonitor.latestOpticalShiftYNorm = motionMetrics.cameraShiftYNorm
+        sensorMonitor.isCalibrated = rawCal.isCalibrated
+        sensorMonitor.baseHorizonYRatio = rawCal.horizonYRatio
+        val activeHorizonY = if (horizonState.value.isSensorActive) horizonState.value.horizonYRatio else rawCal.horizonYRatio
+
+        val cal = rawCal.copy(
             frameWidthPx = frameWidth,
-            frameHeightPx = frameHeight
+            frameHeightPx = frameHeight,
+            horizonYRatio = activeHorizonY
         )
         val (telemetries, hazards) = dashcamEngine.analyze(
             tracks = tracks,
@@ -381,14 +480,44 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
         val vSettings = voiceSettings.value
         if (vSettings.ttsEnabled && vSettings.autoAnnounceScene) {
-            val freshTracks = deduplicator.filterForAnnouncement(
+            val roadAlert = voiceAlertQueue.buildNextRoadAlert(
                 tracks = tracks,
-                nowMs = timestampMs,
-                cooldownMs = vSettings.announcementCooldownSec * 1000L
+                telemetries = telemetries,
+                cooldowns = PerClassCooldowns(
+                    vehicleCooldownSec = vSettings.vehicleCooldownSec,
+                    pedestrianCooldownSec = vSettings.pedestrianCooldownSec,
+                    signCooldownSec = vSettings.signCooldownSec,
+                    generalCooldownSec = vSettings.announcementCooldownSec
+                ),
+                nowMs = timestampMs
             )
-            if (freshTracks.isNotEmpty()) {
-                val sentence = VoiceCommandParser.buildHindiSceneAnnouncement(freshTracks, isModelActive = true)
-                voiceAssistant.speak(sentence, vSettings.speechRate, vSettings.preferHindiLanguage)
+            if (roadAlert != null) {
+                val effectivePriority = if (vSettings.urgentRoadInterruptsOcr) {
+                    roadAlert.priority
+                } else {
+                    AlertPriority.NORMAL_SCENE
+                }
+                voiceAssistant.speakAlert(
+                    text = roadAlert.hindiText,
+                    priority = effectivePriority,
+                    speechRate = vSettings.speechRate,
+                    preferHindi = vSettings.preferHindiLanguage
+                )
+            } else {
+                val freshTracks = deduplicator.filterForAnnouncement(
+                    tracks = tracks,
+                    nowMs = timestampMs,
+                    cooldownMs = vSettings.announcementCooldownSec * 1000L
+                )
+                if (freshTracks.isNotEmpty()) {
+                    val sentence = VoiceCommandParser.buildHindiSceneAnnouncement(freshTracks, isModelActive = true)
+                    voiceAssistant.speakAlert(
+                        text = sentence,
+                        priority = AlertPriority.NORMAL_SCENE,
+                        speechRate = vSettings.speechRate,
+                        preferHindi = vSettings.preferHindiLanguage
+                    )
+                }
             }
         }
 
@@ -471,6 +600,50 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     fun selectActiveModel(model: InstalledModelInfo) {
         viewModelScope.launch {
             settingsRepository.setActiveModelId(model.id)
+        }
+    }
+
+    fun assignModelForMode(mode: HudMode, modelId: String?) {
+        viewModelScope.launch {
+            settingsRepository.setModelForMode(mode, modelId)
+            _statusToast.value = if (modelId == null) {
+                "${mode.displayLabel} set to default model"
+            } else {
+                "Assigned model for ${mode.displayLabel}"
+            }
+        }
+    }
+
+    fun rollbackToPreviousModel() {
+        val prevId = previousModelId.value ?: run {
+            _statusToast.value = "No previous model available to roll back."
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.setActiveModelId(prevId)
+            _statusToast.value = "Rolled back to previous model"
+        }
+    }
+
+    fun benchmarkActiveModel() {
+        if (_benchmarkRunning.value) return
+        if (_modelStatus.value !is ModelStatus.Ready) {
+            _statusToast.value = "Load a model before running benchmark."
+            return
+        }
+        viewModelScope.launch {
+            _benchmarkRunning.value = true
+            try {
+                val avgMs = objectDetector.benchmarkCurrentModel(iterations = 5)
+                _benchmarkResultMs.value = avgMs
+                _statusToast.value = if (avgMs != null) {
+                    "Benchmark complete: ${avgMs} ms/frame avg (5 runs)"
+                } else {
+                    "Benchmark failed."
+                }
+            } finally {
+                _benchmarkRunning.value = false
+            }
         }
     }
 
@@ -572,12 +745,27 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun capturePhoto() {
+        captureFrameWithMetadata()
+    }
+
+    fun captureFrameWithMetadata() {
+        val frameSnapshot = _liveFrame.value
+        val horizonSnapshot = horizonState.value
+        val statusSnapshot = _modelStatus.value
+        val modeSnapshot = _activeHudMode.value
+        val fpsSnapshot = _measuredFps.value
         cameraManager.capturePhoto(
             onSuccess = { uri ->
-                _statusToast.value = "Photo saved to VISION AI gallery"
+                saveCaptureMetadataJson(uri, frameSnapshot, horizonSnapshot, statusSnapshot, modeSnapshot, fpsSnapshot)
+                _statusToast.value = "Frame + metadata JSON saved"
                 refreshGallery()
                 if (voiceSettings.value.ttsEnabled) {
-                    voiceAssistant.speak("Sir, photo save ho gayi hai.", voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+                    voiceAssistant.speakAlert(
+                        "फ़ोटो और डेटा सेव हो गया।",
+                        AlertPriority.NORMAL_SCENE,
+                        voiceSettings.value.speechRate,
+                        voiceSettings.value.preferHindiLanguage
+                    )
                 }
                 Log.d(TAG, "Captured photo: $uri")
             },
@@ -585,6 +773,53 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 _statusToast.value = err
             }
         )
+    }
+
+    private fun saveCaptureMetadataJson(
+        imageUri: Uri,
+        frame: LiveDetectionFrame,
+        horizon: HorizonState,
+        status: ModelStatus,
+        mode: HudMode,
+        fps: Float
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dir = File(appContext.filesDir, "captures").apply { mkdirs() }
+                val ts = System.currentTimeMillis()
+                val telemetryById = frame.telemetries.associateBy { it.trackId }
+                val objectsArr = JSONArray()
+                for (t in frame.tracks) {
+                    val tel = telemetryById[t.trackId]
+                    objectsArr.put(
+                        JSONObject().apply {
+                            put("trackId", t.trackId)
+                            put("label", t.label)
+                            put("category", t.category.name)
+                            put("confidence", t.confidence.toDouble())
+                            put("distanceMeters", tel?.estimatedDistanceMeters?.toDouble() ?: JSONObject.NULL)
+                            put("speedKmh", tel?.estimatedSpeedKmh?.toDouble() ?: JSONObject.NULL)
+                            put("stationary", tel?.isStationary ?: false)
+                            put("box", JSONArray(listOf(t.boundingBox.left, t.boundingBox.top, t.boundingBox.right, t.boundingBox.bottom)))
+                        }
+                    )
+                }
+                val root = JSONObject().apply {
+                    put("timestampMs", ts)
+                    put("imageUri", imageUri.toString())
+                    put("hudMode", mode.name)
+                    put("fps", fps.toDouble())
+                    put("delegate", (status as? ModelStatus.Ready)?.accelerator ?: "NONE")
+                    put("horizonRollDeg", horizon.rollDeg.toDouble())
+                    put("horizonYRatio", horizon.horizonYRatio.toDouble())
+                    put("horizonLocked", horizon.isLocked)
+                    put("detections", objectsArr)
+                }
+                File(dir, "capture_$ts.json").writeText(root.toString(2))
+            }.onFailure { e ->
+                Log.w(TAG, "Failed writing capture metadata JSON", e)
+            }
+        }
     }
 
     fun toggleVideoRecording() {
@@ -664,21 +899,32 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             _statusToast.value = "No extracted text to read aloud."
             return
         }
-        voiceAssistant.speak(text, voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+        voiceAssistant.speakAlert(
+            text = text,
+            priority = AlertPriority.LOW_OCR,
+            speechRate = voiceSettings.value.speechRate,
+            preferHindi = voiceSettings.value.preferHindiLanguage
+        )
     }
 
     fun announceSceneInHindi() {
         val isReady = _modelStatus.value is ModelStatus.Ready
         val message = VoiceCommandParser.buildHindiSceneAnnouncement(_trackedObjects.value, isReady)
-        voiceAssistant.speak(message, voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+        voiceAssistant.speakAlert(
+            text = message,
+            priority = AlertPriority.NORMAL_SCENE,
+            speechRate = voiceSettings.value.speechRate,
+            preferHindi = voiceSettings.value.preferHindiLanguage
+        )
         _statusToast.value = message
     }
 
     fun testHindiVoice() {
-        voiceAssistant.speak(
-            "Namaste Sir, VISION AI offline Hindi voice assistant taiyaar hai.",
-            voiceSettings.value.speechRate,
-            voiceSettings.value.preferHindiLanguage
+        voiceAssistant.speakAlert(
+            text = "आगे 24 मीटर पर ट्रक है। विज़न एआई हिंदी आवाज़ तैयार है।",
+            priority = AlertPriority.URGENT_ROAD,
+            speechRate = voiceSettings.value.speechRate,
+            preferHindi = true
         )
     }
 
@@ -708,46 +954,46 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         when (command) {
             VoiceCommand.OpenCamera -> {
                 _navCommands.tryEmit(NavigationCommand.OpenCamera)
-                voiceAssistant.speak("Sir, camera khul raha hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("कैमरा खुल रहा है।", vs.speechRate, true)
             }
-            VoiceCommand.CapturePhoto -> capturePhoto()
+            VoiceCommand.CapturePhoto -> captureFrameWithMetadata()
             VoiceCommand.StartVideoRecording -> {
                 if (!cameraState.value.isRecording) toggleVideoRecording()
-                voiceAssistant.speak("Sir, video recording shuru ho rahi hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("वीडियो रिकॉर्डिंग शुरू हो रही है।", vs.speechRate, true)
             }
             VoiceCommand.StopVideoRecording -> {
                 if (cameraState.value.isRecording) toggleVideoRecording()
-                voiceAssistant.speak("Sir, video recording band kar di gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("वीडियो रिकॉर्डिंग बंद कर दी गई है।", vs.speechRate, true)
             }
             VoiceCommand.DescribeFrontScene -> announceSceneInHindi()
             VoiceCommand.CountVehicles -> {
                 val reply = VoiceCommandParser.buildHindiVehicleCountResponse(_trackedObjects.value, isReady)
-                voiceAssistant.speak(reply, vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak(reply, vs.speechRate, true)
                 _statusToast.value = reply
             }
             VoiceCommand.EnableDashcamMode -> {
                 _navCommands.tryEmit(NavigationCommand.OpenDashcam)
-                voiceAssistant.speak("Sir, dashcam mode chalu kiya ja raha hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("डैशकैम मोड चालू किया जा रहा है।", vs.speechRate, true)
             }
             VoiceCommand.OpenOcrScanner -> {
                 _navCommands.tryEmit(NavigationCommand.OpenOcr)
-                voiceAssistant.speak("Sir, OCR text scanner khul raha hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("ओसीआर टेक्स्ट स्कैनर खुल रहा है।", vs.speechRate, true)
             }
             VoiceCommand.StopScanning -> {
                 toggleScanning(false)
-                voiceAssistant.speak("Sir, live scanning band kar di gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("लाइव स्कैनिंग बंद कर दी गई है।", vs.speechRate, true)
             }
             VoiceCommand.StartScanning -> {
                 toggleScanning(true)
-                voiceAssistant.speak("Sir, live scanning shuru ho gayi hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("लाइव स्कैनिंग शुरू हो गई है।", vs.speechRate, true)
             }
             VoiceCommand.SwitchCamera -> {
                 onSwitchCameraRequested()
-                voiceAssistant.speak("Sir, camera badla ja raha hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("कैमरा बदला जा रहा है।", vs.speechRate, true)
             }
             VoiceCommand.ToggleFlash -> {
                 cycleFlash()
-                voiceAssistant.speak("Sir, flash mode badal diya gaya hai.", vs.speechRate, vs.preferHindiLanguage)
+                voiceAssistant.speak("फ्लैश मोड बदल दिया गया है।", vs.speechRate, true)
             }
             is VoiceCommand.Unrecognized -> {
                 _statusToast.value = "Command not matched: \"${command.rawText}\""
@@ -830,6 +1076,121 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateCalibration(config: CameraCalibrationConfig) {
         viewModelScope.launch { settingsRepository.updateCalibration(config) }
+    }
+
+    fun setHudMode(mode: HudMode) {
+        _activeHudMode.value = mode
+        activeSourceMode = when (mode) {
+            HudMode.DASHBOARD -> "DASHBOARD"
+            HudMode.DASHCAM -> "DASHCAM"
+            HudMode.OCR_SCAN -> "OCR"
+        }
+    }
+
+    fun applyPerformancePreset(preset: PerformancePreset) {
+        viewModelScope.launch {
+            settingsRepository.updateAppSettings {
+                it.copy(
+                    performancePreset = preset,
+                    inferenceFps = preset.fps
+                )
+            }
+        }
+    }
+
+    fun toggleLongRangeRoi() {
+        viewModelScope.launch {
+            settingsRepository.updateAppSettings { it.copy(longRangeRoiEnabled = !it.longRangeRoiEnabled) }
+        }
+    }
+
+    fun toggleHindiVoice() {
+        viewModelScope.launch {
+            settingsRepository.updateVoiceSettings { it.copy(ttsEnabled = !it.ttsEnabled) }
+        }
+    }
+
+    fun autoCalibrateHorizon() {
+        sensorMonitor.calibrateAutoHorizon()
+        val capturedY = horizonState.value.horizonYRatio.coerceIn(0.30f, 0.70f)
+        viewModelScope.launch {
+            settingsRepository.updateCalibration(calibrationConfig.value.copy(horizonYRatio = capturedY))
+        }
+        _statusToast.value = "Horizon locked at ${"%.2f".format(capturedY)}"
+    }
+
+    fun resetHorizonCalibration() {
+        sensorMonitor.resetCalibration()
+        viewModelScope.launch {
+            settingsRepository.updateCalibration(
+                CameraCalibrationConfig(
+                    isCalibrated = false,
+                    focalLengthPx = 0f,
+                    cameraHeightMeters = 1.25f,
+                    egoSpeedMetersPerSec = 0f,
+                    horizonYRatio = 0.50f,
+                    referenceFrameWidthPx = 0,
+                    hoodMaskRatio = 0f
+                )
+            )
+        }
+        _statusToast.value = "Calibration reset"
+    }
+
+    fun exportDiagnosticsJson(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val ready = _modelStatus.value as? ModelStatus.Ready
+                val activeModel = _installedModels.value.firstOrNull { it.isActive }
+                val health = deviceHealth.value
+                val horizon = horizonState.value
+                val cal = calibrationConfig.value
+                val records = memoryRepository.getAllSnapshot().take(20)
+                val eventsArr = JSONArray()
+                for (r in records) {
+                    eventsArr.put(
+                        JSONObject().apply {
+                            put("id", r.id)
+                            put("label", r.objectName)
+                            put("category", r.category)
+                            put("confidence", (r.confidence * 100).toInt())
+                            put("timestampMs", r.timestampMs)
+                            put("sourceMode", r.sourceMode)
+                        }
+                    )
+                }
+                val json = JSONObject().apply {
+                    put("app", "VISION AI")
+                    put("exportedAtMs", System.currentTimeMillis())
+                    put("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                    put("sdkInt", android.os.Build.VERSION.SDK_INT)
+                    put("activeDelegate", ready?.accelerator ?: "NONE")
+                    put("measuredFps", _measuredFps.value.toDouble())
+                    put("lastInferenceMs", _lastInferenceMs.value)
+                    put("framesAnalyzed", _framesAnalyzed.value)
+                    put("benchmarkMs", _benchmarkResultMs.value ?: JSONObject.NULL)
+                    put("sensorName", sensorMonitor.sensorName)
+                    put("horizonLocked", horizon.isLocked)
+                    put("horizonRollDeg", horizon.rollDeg.toDouble())
+                    put("horizonYRatio", horizon.horizonYRatio.toDouble())
+                    put("thermalStatus", health.thermalStatusName)
+                    put("batteryPercent", health.batteryPercent)
+                    put("isThrottled", health.isThrottled)
+                    put("activeModelName", activeModel?.name ?: "NONE")
+                    put("activeModelSha256", activeModel?.sha256 ?: "")
+                    put("calibrated", cal.isCalibrated)
+                    put("hoodMaskRatio", cal.hoodMaskRatio.toDouble())
+                    put("roomRecordCount", memoryRecords.value.size)
+                    put("recentEventsMetadataOnly", eventsArr)
+                }
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toString(2).toByteArray(Charsets.UTF_8))
+                } ?: error("Unable to open destination file.")
+                _statusToast.value = "Diagnostics JSON exported"
+            }.onFailure { err ->
+                _statusToast.value = err.localizedMessage ?: "Failed exporting diagnostics JSON."
+            }
+        }
     }
 
     fun setActiveSourceMode(mode: String) {
@@ -972,6 +1333,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        sensorMonitor.stop()
+        healthMonitor.stop()
         cameraManager.shutdown()
         voiceAssistant.shutdown()
         ocrEngine.close()

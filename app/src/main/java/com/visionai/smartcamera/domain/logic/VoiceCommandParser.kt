@@ -50,15 +50,15 @@ object VoiceCommandParser {
         isModelActive: Boolean
     ): String {
         if (!isModelActive) {
-            return "Sir, abhi koi AI object detection model install nahi hai. Model Management mein model load karein."
+            return "अभी कोई एआई ऑब्जेक्ट डिटेक्शन मॉडल लोड नहीं है। मॉडल मैनेजमेंट में मॉडल चुनें।"
         }
         if (tracks.isEmpty()) {
-            return "Sir, abhi camera ke saamne koi spashṭ vastu detect nahi hui hai."
+            return "अभी कैमरे के सामने कोई स्पष्ट वस्तु दिखाई नहीं दे रही है।"
         }
 
         val counts = tracks.groupingBy { it.category }.eachCount()
         if (counts.size == 1 && counts[ObjectCategory.HUMAN] == 1) {
-            return "Sir, camera ne ek vyakti detect kiya hai."
+            return "सामने एक व्यक्ति दिखाई दे रहा है।"
         }
 
         val parts = counts.entries
@@ -71,9 +71,9 @@ object VoiceCommandParser {
 
         val joined = when (parts.size) {
             1 -> parts.first()
-            else -> parts.dropLast(1).joinToString(", ") + " aur " + parts.last()
+            else -> parts.dropLast(1).joinToString(", ") + " और " + parts.last()
         }
-        return "Sir, saamne $joined dikh rahi hain."
+        return "सामने $joined दिखाई दे रहे हैं।"
     }
 
     fun buildHindiVehicleCountResponse(
@@ -81,25 +81,25 @@ object VoiceCommandParser {
         isModelActive: Boolean
     ): String {
         if (!isModelActive) {
-            return "Sir, vehicle detection ke liye pehle Model Management mein AI model install karein."
+            return "वाहन पहचान के लिए पहले मॉडल मैनेजमेंट में एआई मॉडल लोड करें।"
         }
         val vehicles = tracks.filter { it.category.isVehicle }
         if (vehicles.isEmpty()) {
-            return "Sir, abhi saamne koi gaadi detect nahi hui hai."
+            return "अभी सामने कोई वाहन दिखाई नहीं दे रहा है।"
         }
         val total = vehicles.size
         val summary = vehicles.groupingBy { it.category }.eachCount().entries.joinToString(", ") { (cat, c) ->
             "${hindiCountWord(c)} ${if (c == 1) cat.hindiSingular else cat.hindiPlural}"
         }
-        return "Sir, kul ${hindiCountWord(total)} gaadiyan dikh rahi hain: $summary."
+        return "कुल ${hindiCountWord(total)} वाहन हैं: $summary।"
     }
 
     private fun hindiCountWord(count: Int): String = when (count) {
-        1 -> "ek"
-        2 -> "do"
-        3 -> "teen"
-        4 -> "chaar"
-        5 -> "paanch"
+        1 -> "एक"
+        2 -> "दो"
+        3 -> "तीन"
+        4 -> "चार"
+        5 -> "पाँच"
         else -> count.toString()
     }
 }

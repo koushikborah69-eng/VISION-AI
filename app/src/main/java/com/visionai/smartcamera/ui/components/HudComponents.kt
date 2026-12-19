@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionai.smartcamera.R
 import com.visionai.smartcamera.domain.logic.CoordinateMapper
+import com.visionai.smartcamera.domain.logic.HorizonState
 import com.visionai.smartcamera.domain.logic.LabelPlacement
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.ObjectCategory
@@ -72,6 +73,7 @@ import com.visionai.smartcamera.domain.model.SpeedReliability
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.rotate
 import com.visionai.smartcamera.ui.theme.AlertCrimson
 import com.visionai.smartcamera.ui.theme.CategoryCoral
 import com.visionai.smartcamera.ui.theme.CategoryLime
@@ -124,6 +126,10 @@ fun HolographicScannerOverlay(
     safeTopPx: Float = 0f,
     safeBottomPx: Float = 0f,
     telemetries: List<VehicleTelemetry> = emptyList(),
+    horizonState: HorizonState = HorizonState(),
+    isCalibrated: Boolean = false,
+    showLaneGuides: Boolean = true,
+    hoodMaskRatio: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
@@ -149,12 +155,66 @@ fun HolographicScannerOverlay(
         val w = size.width
         val h = size.height
 
-        if (showHudGrid) {
-            val gridColor = HologramCyan.copy(alpha = 0.09f)
+        // Show subtle rule-of-thirds & lane perspective guides ONLY when calibrated
+        if (showHudGrid && isCalibrated) {
+            val gridColor = HologramCyan.copy(alpha = 0.12f)
             drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), strokeWidth = 1.dp.toPx())
+        }
+
+        val horizonY = (horizonState.horizonYRatio.coerceIn(0.28f, 0.72f)) * h
+        if (isCalibrated && showLaneGuides) {
+            val laneColor = HologramCyan.copy(alpha = 0.28f)
+            val laneDash = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+            val vanishX = w * 0.5f
+            drawLine(laneColor, Offset(vanishX - w * 0.04f, horizonY), Offset(w * 0.14f, h * 0.96f), 1.5.dp.toPx(), pathEffect = laneDash)
+            drawLine(laneColor, Offset(vanishX + w * 0.04f, horizonY), Offset(w * 0.86f, h * 0.96f), 1.5.dp.toPx(), pathEffect = laneDash)
+        }
+
+        // Stabilized IMU horizon lock line
+        if (horizonState.isSensorActive || isCalibrated) {
+            val hColor = if (horizonState.isLocked) NeonMint.copy(alpha = 0.65f) else HazardAmber.copy(alpha = 0.45f)
+            val hDash = if (horizonState.isLocked) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+            rotate(degrees = -horizonState.rollDeg.coerceIn(-25f, 25f), pivot = Offset(w * 0.5f, horizonY)) {
+                drawLine(
+                    color = hColor,
+                    start = Offset(w * 0.08f, horizonY),
+                    end = Offset(w * 0.34f, horizonY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = hDash
+                )
+                drawLine(
+                    color = hColor,
+                    start = Offset(w * 0.66f, horizonY),
+                    end = Offset(w * 0.92f, horizonY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = hDash
+                )
+                drawCircle(
+                    color = hColor,
+                    radius = 3.dp.toPx(),
+                    center = Offset(w * 0.5f, horizonY)
+                )
+            }
+        }
+
+        // Hood / ROI mask band
+        if (hoodMaskRatio > 0.01f) {
+            val maskTop = h * (1f - hoodMaskRatio.coerceIn(0f, 0.35f))
+            drawRect(
+                color = ObsidianBlack.copy(alpha = 0.42f),
+                topLeft = Offset(0f, maskTop),
+                size = Size(w, h - maskTop)
+            )
+            drawLine(
+                color = HazardAmber.copy(alpha = 0.55f),
+                start = Offset(0f, maskTop),
+                end = Offset(w, maskTop),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+            )
         }
 
         if (isScanning && tracks.isEmpty()) {
@@ -276,65 +336,50 @@ fun HolographicScannerOverlay(
             }
         }
 
-        // Pass 2: Draw high-contrast labels & BIG speed numbers above each box
-        // (or inside top edge if near the top HUD bar) without overlapping.
-        val speedStyle = TextStyle(
+        // Pass 2: Draw crisp single-line telemetry tags above each box
+        // e.g. [#1 TRUCK • 24m • 48 km/h] or [#8 SIGN • 31m • 0 km/h] or [#3 CAR • UNCALIBRATED]
+        val compactTagStyle = TextStyle(
             color = ObsidianBlack,
             fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 22.sp
-        )
-        val calibrateBadgeStyle = TextStyle(
-            color = ObsidianBlack,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 14.sp
-        )
-        val subTagStyle = TextStyle(
-            color = ObsidianBlack.copy(alpha = 0.85f),
-            fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.sp
+            fontSize = 11.5.sp
         )
 
         for ((track, mapped) in visibleItems) {
             val boxColor = detectionOverlayColor(track.category)
             val telemetry = telemetryById[track.trackId]
-            val distSuffix = telemetry?.estimatedDistanceMeters?.let { " • ~${"%.1f".format(it)}m" }.orEmpty()
-            val coastSuffix = if (track.isCoasted) " • TRK" else ""
-            val caption = "#${track.trackId} ${CoordinateMapper.formatDetectionLabel(track.label, track.confidence)}$distSuffix$coastSuffix"
-            val headerMeasured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
-
-            val showBigSpeed = telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null
-            val needsCalibration = telemetry?.speedReliability == SpeedReliability.UNCALIBRATED
-            val speedText = if (showBigSpeed) {
-                "${telemetry.estimatedSpeedKmh.toInt()} km/h"
+            val shortName = if (track.category == ObjectCategory.TRAFFIC_SIGN) {
+                when (track.label.lowercase()) {
+                    "traffic light" -> "LIGHT"
+                    "stop sign" -> "STOP"
+                    "fire hydrant" -> "HYDRANT"
+                    else -> "SIGN"
+                }
             } else {
-                null
+                track.label.uppercase()
             }
-            val speedMeasured = speedText?.let { textMeasurer.measure(it, style = speedStyle, maxLines = 1) }
+            val needsCalibration = telemetry?.speedReliability == SpeedReliability.UNCALIBRATED
+            val singleLineTag = when {
+                telemetry == null -> "#${track.trackId} $shortName • ${(track.confidence * 100f).toInt()}%"
+                needsCalibration -> "#${track.trackId} $shortName • UNCALIBRATED"
+                telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null -> {
+                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
+                    "#${track.trackId} $shortName$distPart • ${telemetry.estimatedSpeedKmh.toInt()} km/h"
+                }
+                telemetry.speedReliability == SpeedReliability.ACQUIRING -> {
+                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
+                    "#${track.trackId} $shortName$distPart • ACQ..."
+                }
+                else -> {
+                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
+                    "#${track.trackId} $shortName$distPart • ${(track.confidence * 100f).toInt()}%"
+                }
+            }
 
-            val reliabilityTag = when {
-                showBigSpeed -> if (telemetry.isStationary) "STOP" else "EST."
-                needsCalibration -> "CALIBRATE"
-                telemetry?.speedReliability == SpeedReliability.ACQUIRING -> "ACQUIRING..."
-                else -> null
-            }
-            val tagStyle = if (needsCalibration) calibrateBadgeStyle else subTagStyle
-            val tagMeasured = reliabilityTag?.let { textMeasurer.measure(it, style = tagStyle, maxLines = 1) }
             val pillFillColor = if (needsCalibration) HazardAmber else boxColor
-
-            val contentW = maxOf(
-                headerMeasured.size.width,
-                (speedMeasured?.size?.width ?: 0) + (tagMeasured?.size?.width ?: 0) + if (speedMeasured != null && tagMeasured != null) 6.dp.toPx().toInt() else 0
-            )
-            val secondLineH = when {
-                speedMeasured != null -> maxOf(speedMeasured.size.height, tagMeasured?.size?.height ?: 0) + 1.dp.toPx().toInt()
-                tagMeasured != null -> tagMeasured.size.height + 2.dp.toPx().toInt()
-                else -> 0
-            }
-            val pillW = contentW + padH * 2f
-            val pillH = headerMeasured.size.height + secondLineH + padV * 2f
+            val tagMeasured = textMeasurer.measure(singleLineTag, style = compactTagStyle, maxLines = 1)
+            val pillW = tagMeasured.size.width + padH * 1.6f
+            val pillH = tagMeasured.size.height + padV * 1.4f
 
             val placement = CoordinateMapper.computeLabelPlacement(
                 box = mapped,
@@ -350,11 +395,10 @@ fun HolographicScannerOverlay(
             )
             occupiedLabels += placement
 
-            // Solid pill background + crisp dark border for maximum readability
             drawRoundRect(
                 color = Color.Black.copy(alpha = 0.85f),
-                topLeft = Offset(placement.left - 1.5.dp.toPx(), placement.top - 1.5.dp.toPx()),
-                size = Size(pillW + 3.dp.toPx(), pillH + 3.dp.toPx()),
+                topLeft = Offset(placement.left - 1.dp.toPx(), placement.top - 1.dp.toPx()),
+                size = Size(pillW + 2.dp.toPx(), pillH + 2.dp.toPx()),
                 cornerRadius = pillCorner
             )
             drawRoundRect(
@@ -364,29 +408,9 @@ fun HolographicScannerOverlay(
                 cornerRadius = pillCorner
             )
             drawText(
-                textLayoutResult = headerMeasured,
-                topLeft = Offset(placement.left + padH, placement.top + padV)
+                textLayoutResult = tagMeasured,
+                topLeft = Offset(placement.left + padH * 0.8f, placement.top + padV * 0.7f)
             )
-            if (speedMeasured != null) {
-                val speedTop = placement.top + padV + headerMeasured.size.height
-                drawText(
-                    textLayoutResult = speedMeasured,
-                    topLeft = Offset(placement.left + padH, speedTop)
-                )
-                if (tagMeasured != null) {
-                    val tagLeft = placement.left + padH + speedMeasured.size.width + 6.dp.toPx()
-                    val tagTop = speedTop + (speedMeasured.size.height - tagMeasured.size.height) * 0.5f
-                    drawText(
-                        textLayoutResult = tagMeasured,
-                        topLeft = Offset(tagLeft, tagTop)
-                    )
-                }
-            } else if (tagMeasured != null) {
-                drawText(
-                    textLayoutResult = tagMeasured,
-                    topLeft = Offset(placement.left + padH, placement.top + padV + headerMeasured.size.height + 1.dp.toPx())
-                )
-            }
         }
     }
 }

@@ -49,13 +49,13 @@ fun VoiceSettingsScreen(
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
 
     val sampleCommands = listOf(
-        "Camera kholo",
-        "Photo kheecho",
-        "Video recording shuru karo",
-        "Samne kya hai?",
-        "Kitni gaadiyan hain?",
-        "Dashcam mode chalu karo",
-        "Scanning band karo"
+        "Open camera",
+        "Capture photo and metadata",
+        "Start / stop video recording",
+        "Describe scene ahead",
+        "Count visible vehicles",
+        "Switch to Dashcam mode",
+        "Pause / resume detection"
     )
 
     Scaffold(
@@ -140,8 +140,53 @@ fun VoiceSettingsScreen(
                             onCheckedChange = { enabled -> viewModel.updateVoiceSettings { it.copy(voiceCommandsEnabled = enabled) } }
                         )
 
+                        SettingsSwitchRow(
+                            title = "Urgent Road Alerts Interrupt OCR",
+                            subtitle = "Near vehicles & pedestrians preempt OCR speech immediately",
+                            checked = voiceSettings.urgentRoadInterruptsOcr,
+                            onCheckedChange = { enabled ->
+                                viewModel.updateVoiceSettings { it.copy(urgentRoadInterruptsOcr = enabled) }
+                            }
+                        )
+
                         Text(
-                            text = "Announcement Cooldown: ${voiceSettings.announcementCooldownSec}s",
+                            text = "Vehicle Alert Cooldown: ${voiceSettings.vehicleCooldownSec}s",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Slider(
+                            value = voiceSettings.vehicleCooldownSec.toFloat(),
+                            onValueChange = { v -> viewModel.updateVoiceSettings { it.copy(vehicleCooldownSec = v.toInt()) } },
+                            valueRange = 2f..30f,
+                            colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
+                        )
+
+                        Text(
+                            text = "Pedestrian Alert Cooldown: ${voiceSettings.pedestrianCooldownSec}s",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Slider(
+                            value = voiceSettings.pedestrianCooldownSec.toFloat(),
+                            onValueChange = { v -> viewModel.updateVoiceSettings { it.copy(pedestrianCooldownSec = v.toInt()) } },
+                            valueRange = 2f..30f,
+                            colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
+                        )
+
+                        Text(
+                            text = "Traffic Sign Alert Cooldown: ${voiceSettings.signCooldownSec}s",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Slider(
+                            value = voiceSettings.signCooldownSec.toFloat(),
+                            onValueChange = { v -> viewModel.updateVoiceSettings { it.copy(signCooldownSec = v.toInt()) } },
+                            valueRange = 3f..60f,
+                            colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
+                        )
+
+                        Text(
+                            text = "General Scene Cooldown: ${voiceSettings.announcementCooldownSec}s",
                             style = MaterialTheme.typography.labelLarge,
                             color = TextPrimary
                         )
@@ -171,9 +216,14 @@ fun VoiceSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Supported Hindi / Hinglish Voice Commands", style = MaterialTheme.typography.titleMedium, color = HologramCyan)
+                        Text("Supported Voice Commands", style = MaterialTheme.typography.titleMedium, color = HologramCyan)
+                        Text(
+                            "Spoken responses always use Hindi (hi-IN) Text-to-Speech. Recognizer accepts English and Hindi commands.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
                         sampleCommands.forEach { cmd ->
-                            Text("• \"$cmd\"", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text("• $cmd", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                         }
                     }
                 }

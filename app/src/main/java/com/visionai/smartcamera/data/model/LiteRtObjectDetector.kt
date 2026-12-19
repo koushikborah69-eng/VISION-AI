@@ -43,6 +43,7 @@ class LiteRtObjectDetector {
     private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
 
     private var interpreter: Interpreter? = null
+    private var gpuDelegate: AutoCloseable? = null
     private var modelMappedBuffer: MappedByteBuffer? = null
     private var inputWidth: Int = 320
     private var inputHeight: Int = 320
@@ -116,7 +117,8 @@ class LiteRtObjectDetector {
             )
 
             val mappedBuffer = tryMemoryMap(file)
-            val (interp, accelName) = createInterpreterWithFallback(file, mappedBuffer, preferGpu)
+            val (interp, accelName, activeGpu) = createInterpreterWithFallback(file, mappedBuffer, preferGpu)
+            gpuDelegate = activeGpu
             interp.allocateTensors()
 
             val inCount = interp.inputTensorCount
@@ -373,6 +375,26 @@ class LiteRtObjectDetector {
         }
     }
 
+    /**
+     * Runs real warm-measured inference passes on the loaded interpreter's input buffer
+     * and returns average latency in milliseconds per frame (or null if model is unloaded).
+     */
+    suspend fun benchmarkCurrentModel(iterations: Int = 5): Long? = withContext(inferenceDispatcher) {
+        val interp = interpreter ?: return@withContext null
+        val inBuf = inputByteBuffer ?: return@withContext null
+        if (outputBuffers.size < 4) return@withContext null
+        val runs = iterations.coerceIn(1, 10)
+        return@withContext runCatching {
+            val startNs = System.nanoTime()
+            repeat(runs) {
+                inBuf.rewind()
+                val outMap = buildOutputMap(outputBuffers)
+                interp.runForMultipleInputsOutputs(arrayOf(inBuf), outMap)
+            }
+            ((System.nanoTime() - startNs) / 1_000_000L) / runs
+        }.getOrNull()
+    }
+
     suspend fun release() = withContext(inferenceDispatcher) {
         releaseInternal()
     }
@@ -395,8 +417,35 @@ class LiteRtObjectDetector {
     private fun createInterpreterWithFallback(
         file: File,
         mappedBuffer: MappedByteBuffer?,
-        @Suppress("UNUSED_PARAMETER") preferGpu: Boolean
-    ): Pair<Interpreter, String> {
+        preferGpu: Boolean
+    ): Triple<Interpreter, String, AutoCloseable?> {
+        if (preferGpu) {
+            val gpuAttempt = runCatching {
+                val delegateClass = Class.forName("org.tensorflow.lite.gpu.GpuDelegate")
+                val delegateIface = Class.forName("org.tensorflow.lite.Delegate")
+                val addDelegateMethod = Interpreter.Options::class.java.getMethod("addDelegate", delegateIface)
+                val delegate = delegateClass.getDeclaredConstructor().newInstance() as AutoCloseable
+                val opts = Interpreter.Options()
+                addDelegateMethod.invoke(opts, delegate)
+                val interp = if (mappedBuffer != null) {
+                    mappedBuffer.rewind()
+                    Interpreter(mappedBuffer, opts)
+                } else {
+                    Interpreter(file, opts)
+                }
+                Triple(interp, "LiteRT GPU", delegate)
+            }
+            if (gpuAttempt.isSuccess) {
+                Log.i(TAG, "LiteRT GPU delegate initialized successfully")
+                return gpuAttempt.getOrThrow()
+            } else {
+                Log.i(
+                    TAG,
+                    "LiteRT 2.3.0 Interpreter GPU delegate unavailable for dynamic UINT8 post-process; using CPU (XNNPACK ×4)"
+                )
+            }
+        }
+
         // EfficientDet-Lite0 contains custom op TFLite_Detection_PostProcess with dynamic outputs,
         // which executes reliably on LiteRT's XNNPACK-accelerated CPU runtime.
         val xnnpackAttempt = runCatching {
@@ -404,8 +453,13 @@ class LiteRtObjectDetector {
                 setNumThreads(4)
                 setUseXNNPACK(true)
             }
-            val interp = if (mappedBuffer != null) Interpreter(mappedBuffer, opts) else Interpreter(file, opts)
-            interp to "CPU (XNNPACK ×4)"
+            val interp = if (mappedBuffer != null) {
+                mappedBuffer.rewind()
+                Interpreter(mappedBuffer, opts)
+            } else {
+                Interpreter(file, opts)
+            }
+            Triple(interp, "CPU (XNNPACK ×4)", null)
         }
         if (xnnpackAttempt.isSuccess) return xnnpackAttempt.getOrThrow()
 
@@ -420,7 +474,7 @@ class LiteRtObjectDetector {
         } else {
             Interpreter(file, fallbackOpts)
         }
-        return interp to "CPU (×2)"
+        return Triple(interp, "CPU (×2)", null)
     }
 
     private fun resolveOutputSlotMap(interp: Interpreter, outCount: Int): OutputSlotMap {
@@ -555,6 +609,8 @@ class LiteRtObjectDetector {
     private fun releaseInternal() {
         runCatching { interpreter?.close() }
         interpreter = null
+        runCatching { gpuDelegate?.close() }
+        gpuDelegate = null
         modelMappedBuffer = null
         inputByteBuffer = null
         outputBuffers = emptyArray()

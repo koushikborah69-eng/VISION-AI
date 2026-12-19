@@ -72,6 +72,7 @@ fun DashcamScreen(
     val telemetries = liveFrame.telemetries
     val hazards = liveFrame.hazards
     val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
+    val horizonState by viewModel.horizonState.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val analysisFrameSize = liveFrame.frameWidth to liveFrame.frameHeight
@@ -146,7 +147,11 @@ fun DashcamScreen(
                     frameHeight = analysisFrameSize.second,
                     safeTopPx = safeTop,
                     safeBottomPx = safeBottom,
-                    telemetries = telemetries
+                    telemetries = telemetries,
+                    horizonState = horizonState,
+                    isCalibrated = calibration.isCalibrated,
+                    showLaneGuides = appSettings.laneGuidesEnabled,
+                    hoodMaskRatio = calibration.hoodMaskRatio
                 )
 
                 if (hazards.isNotEmpty()) {
@@ -335,6 +340,11 @@ fun DashcamScreen(
             onDismiss = { showCalibrationDialog = false },
             onSave = { updated ->
                 viewModel.updateCalibration(updated)
+                showCalibrationDialog = false
+            },
+            onAutoHorizon = { viewModel.autoCalibrateHorizon() },
+            onReset = {
+                viewModel.resetHorizonCalibration()
                 showCalibrationDialog = false
             }
         )

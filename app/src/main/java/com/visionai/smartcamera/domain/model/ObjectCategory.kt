@@ -6,22 +6,22 @@ enum class ObjectCategory(
     val hindiPlural: String,
     val isVehicle: Boolean = false
 ) {
-    HUMAN("Human", "vyakti", "log"),
-    CAR("Car", "car", "cars", isVehicle = true),
-    BIKE("Bike", "bike", "bikes", isVehicle = true),
-    BUS("Bus", "bus", "buses", isVehicle = true),
-    TRUCK("Truck", "truck", "trucks", isVehicle = true),
-    TRANSPORT("Transport", "vaahan", "vaahan", isVehicle = false),
-    ANIMAL("Animal", "jaanwar", "jaanwar"),
-    BIRD("Bird", "pakshi", "pakshi"),
-    FURNITURE("Furniture", "furniture", "furniture"),
-    FOOD("Food", "khana", "khaane ki cheezein"),
-    ELECTRONICS("Electronics", "electronic device", "electronic devices"),
-    HOUSEHOLD("Household", "gharelu vastu", "gharelu vastuein"),
-    ACCESSORY("Accessory", "saaman", "saaman"),
-    SPORTS("Sports", "khel ki vastu", "khel ki vastuein"),
-    TRAFFIC_SIGN("Traffic Sign", "traffic sign", "traffic signs"),
-    OTHER("Object", "vastu", "vastuein");
+    HUMAN("Human", "व्यक्ति", "लोग"),
+    CAR("Car", "कार", "कारें", isVehicle = true),
+    BIKE("Bike", "बाइक", "बाइक", isVehicle = true),
+    BUS("Bus", "बस", "बसें", isVehicle = true),
+    TRUCK("Truck", "ट्रक", "ट्रक", isVehicle = true),
+    TRANSPORT("Transport", "वाहन", "वाहन", isVehicle = false),
+    ANIMAL("Animal", "जानवर", "जानवर"),
+    BIRD("Bird", "पक्षी", "पक्षी"),
+    FURNITURE("Furniture", "फ़र्नीचर", "फ़र्नीचर"),
+    FOOD("Food", "भोजन", "खाने की वस्तुएँ"),
+    ELECTRONICS("Electronics", "इलेक्ट्रॉनिक उपकरण", "इलेक्ट्रॉनिक उपकरण"),
+    HOUSEHOLD("Household", "घरेलू वस्तु", "घरेलू वस्तुएँ"),
+    ACCESSORY("Accessory", "सामान", "सामान"),
+    SPORTS("Sports", "खेल की वस्तु", "खेल की वस्तुएँ"),
+    TRAFFIC_SIGN("Traffic Sign", "ट्रैफिक साइन", "ट्रैफिक साइन"),
+    OTHER("Object", "वस्तु", "वस्तुएँ");
 
     companion object {
         /**

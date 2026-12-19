@@ -81,6 +81,20 @@ class HindiVoiceAssistant(private val context: Context) : TextToSpeech.OnInitLis
     }
 
     fun speak(text: String, speechRate: Float = 1.0f, preferHindi: Boolean = true) {
+        speakAlert(
+            text = text,
+            priority = com.visionai.smartcamera.domain.logic.AlertPriority.URGENT_ROAD,
+            speechRate = speechRate,
+            preferHindi = preferHindi
+        )
+    }
+
+    fun speakAlert(
+        text: String,
+        priority: com.visionai.smartcamera.domain.logic.AlertPriority,
+        speechRate: Float = 1.0f,
+        preferHindi: Boolean = true
+    ) {
         if (text.isBlank()) return
         val engine = tts ?: return
         if (!_state.value.ttsReady) return
@@ -92,7 +106,12 @@ class HindiVoiceAssistant(private val context: Context) : TextToSpeech.OnInitLis
         }
         engine.language = targetLocale
         engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.5f))
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "vision_${System.currentTimeMillis()}")
+        val queueMode = if (priority == com.visionai.smartcamera.domain.logic.AlertPriority.URGENT_ROAD) {
+            TextToSpeech.QUEUE_FLUSH
+        } else {
+            TextToSpeech.QUEUE_ADD
+        }
+        engine.speak(text, queueMode, null, "vision_${priority.name}_${System.currentTimeMillis()}")
         _state.value = _state.value.copy(lastSpokenMessage = text)
     }
 
@@ -117,7 +136,7 @@ class HindiVoiceAssistant(private val context: Context) : TextToSpeech.OnInitLis
             speechRecognizer = recognizer
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    _state.value = _state.value.copy(isListening = true, statusNote = "Sun raha hoon... Boliye")
+                    _state.value = _state.value.copy(isListening = true, statusNote = "Listening for voice command...")
                 }
 
                 override fun onBeginningOfSpeech() {}

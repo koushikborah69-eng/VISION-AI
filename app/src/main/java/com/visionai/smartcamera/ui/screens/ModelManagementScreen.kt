@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.FilterChip
+import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.ui.components.VisionTopBar
 import com.visionai.smartcamera.ui.theme.AlertCrimson
@@ -58,6 +60,10 @@ fun ModelManagementScreen(
     val models by viewModel.installedModels.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanningEnabled.collectAsStateWithLifecycle()
+    val benchmarkMs by viewModel.benchmarkResultMs.collectAsStateWithLifecycle()
+    val benchmarkRunning by viewModel.benchmarkRunning.collectAsStateWithLifecycle()
+    val previousModelId by viewModel.previousModelId.collectAsStateWithLifecycle()
+    val perModeModels by viewModel.perModeModels.collectAsStateWithLifecycle()
 
     val importModelLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -179,7 +185,35 @@ fun ModelManagementScreen(
                                 ) {
                                     Icon(Icons.Filled.AddCircleOutline, contentDescription = null, tint = HologramCyan)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Import .tflite", color = HologramCyan)
+                                    Text("Import .tflite", color = HologramCyan, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.benchmarkActiveModel() },
+                                    enabled = modelStatus is ModelStatus.Ready && !benchmarkRunning,
+                                    modifier = Modifier.weight(1f).testTag("benchmark_model_button")
+                                ) {
+                                    Text(
+                                        text = when {
+                                            benchmarkRunning -> "Running..."
+                                            benchmarkMs != null -> "Bench: ${benchmarkMs} ms"
+                                            else -> "Benchmark"
+                                        },
+                                        color = HologramCyan,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.rollbackToPreviousModel() },
+                                    enabled = previousModelId != null,
+                                    modifier = Modifier.weight(1f).testTag("rollback_model_button")
+                                ) {
+                                    Text("Rollback", color = HazardAmber, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -218,38 +252,80 @@ fun ModelManagementScreen(
                                 if (model.isActive) NeonMint else HologramCyan.copy(alpha = 0.25f)
                             )
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(model.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                                    Text(
-                                        "${model.source} • ${model.version} • ${model.sizeBytes / 1024} KB",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
-                                    Text(
-                                        "${model.inputWidth}x${model.inputHeight} ${model.inputType} • " +
-                                            "${model.outputCount} outputs • " +
-                                            if (model.isValidFlatBuffer) "Valid TFL3" else "Invalid Header",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = HologramCyan
-                                    )
-                                }
-                                if (model.isActive) {
-                                    Icon(Icons.Filled.CheckCircle, contentDescription = "Active model", tint = NeonMint)
-                                } else {
-                                    OutlinedButton(onClick = { viewModel.selectActiveModel(model) }) {
-                                        Text("Activate", color = HologramCyan)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(model.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                        Text(
+                                            "${model.source} • ${model.version} • ${model.sizeBytes / 1024} KB",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            "${model.inputWidth}x${model.inputHeight} ${model.inputType} • " +
+                                                "${model.outputCount} outputs • " +
+                                                if (model.isValidFlatBuffer) "Valid TFL3" else "Invalid Header",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = HologramCyan
+                                        )
+                                        if (model.sha256.isNotBlank()) {
+                                            Text(
+                                                "SHA-256: ${model.sha256.take(16)}…${model.sha256.takeLast(8)} (Verified)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NeonMint
+                                            )
+                                        }
+                                    }
+                                    if (model.isActive) {
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = "Active model", tint = NeonMint)
+                                    } else {
+                                        OutlinedButton(onClick = { viewModel.selectActiveModel(model) }) {
+                                            Text("Activate", color = HologramCyan)
+                                        }
+                                    }
+                                    if (!model.id.startsWith("asset:")) {
+                                        IconButton(onClick = { viewModel.deleteModel(model) }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Delete model", tint = AlertCrimson)
+                                        }
                                     }
                                 }
-                                if (!model.id.startsWith("asset:")) {
-                                    IconButton(onClick = { viewModel.deleteModel(model) }) {
-                                        Icon(Icons.Filled.Delete, contentDescription = "Delete model", tint = AlertCrimson)
+                                // Per-mode .tflite slot assignment
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    HudMode.entries.forEach { mode ->
+                                        val assigned = when (mode) {
+                                            HudMode.DASHBOARD -> perModeModels.first == model.id
+                                            HudMode.DASHCAM -> perModeModels.second == model.id
+                                            HudMode.OCR_SCAN -> perModeModels.third == model.id
+                                        }
+                                        FilterChip(
+                                            selected = assigned,
+                                            onClick = {
+                                                viewModel.assignModelForMode(mode, if (assigned) null else model.id)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = when (mode) {
+                                                        HudMode.DASHBOARD -> "Dashboard"
+                                                        HudMode.DASHCAM -> "Dashcam"
+                                                        HudMode.OCR_SCAN -> "OCR"
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        )
                                     }
                                 }
                             }

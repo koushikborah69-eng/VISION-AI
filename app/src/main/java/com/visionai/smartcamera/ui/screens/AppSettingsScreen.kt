@@ -1,6 +1,7 @@
 package com.visionai.smartcamera.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -31,9 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.visionai.smartcamera.domain.model.PerformancePreset
 import com.visionai.smartcamera.ui.components.VisionTopBar
+import com.visionai.smartcamera.ui.theme.HazardAmber
 import com.visionai.smartcamera.ui.theme.HologramCyan
 import com.visionai.smartcamera.ui.theme.NavySurface
+import com.visionai.smartcamera.ui.theme.NeonMint
 import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
@@ -49,6 +54,7 @@ fun AppSettingsScreen(
     onOpenAbout: () -> Unit
 ) {
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val health by viewModel.deviceHealth.collectAsStateWithLifecycle()
 
     Scaffold(
         containerColor = ObsidianBlack,
@@ -80,7 +86,33 @@ fun AppSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Inference & Battery Tuning", style = MaterialTheme.typography.titleMedium, color = HologramCyan)
+                        Text("Performance Presets", style = MaterialTheme.typography.titleMedium, color = HologramCyan)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PerformancePreset.entries.forEach { preset ->
+                                val label = if (preset == PerformancePreset.CUSTOM) {
+                                    "Custom"
+                                } else {
+                                    "${preset.displayName} ${preset.fps} FPS"
+                                }
+                                FilterChip(
+                                    selected = settings.performancePreset == preset,
+                                    onClick = { viewModel.applyPerformancePreset(preset) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.testTag("preset_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Device Health: ${health.thermalStatusName} • Battery ${health.batteryPercent}%${if (health.isCharging) " (Charging)" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (health.isThrottled) HazardAmber else NeonMint
+                        )
 
                         Text(
                             text = "Target Inference Frame Rate: ${settings.inferenceFps} FPS",
@@ -89,7 +121,14 @@ fun AppSettingsScreen(
                         )
                         Slider(
                             value = settings.inferenceFps.toFloat(),
-                            onValueChange = { fps -> viewModel.updateAppSettings { it.copy(inferenceFps = fps.toInt()) } },
+                            onValueChange = { fps ->
+                                viewModel.updateAppSettings {
+                                    it.copy(
+                                        inferenceFps = fps.toInt(),
+                                        performancePreset = PerformancePreset.CUSTOM
+                                    )
+                                }
+                            },
                             valueRange = 1f..15f,
                             colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
                         )
@@ -102,22 +141,43 @@ fun AppSettingsScreen(
                         Slider(
                             value = settings.confidenceThreshold,
                             onValueChange = { th -> viewModel.updateAppSettings { it.copy(confidenceThreshold = th) } },
-                            valueRange = 0.20f..0.90f,
+                            valueRange = 0.25f..0.90f,
                             colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
                         )
 
                         SettingsSwitchRow(
                             title = "GPU Delegate Acceleration",
-                            subtitle = "Use LiteRT GPU with automatic CPU fallback",
+                            subtitle = "Attempt LiteRT GPU delegate with automatic XNNPACK CPU fallback",
                             checked = settings.useGpuAcceleration,
                             onCheckedChange = { gpu -> viewModel.updateAppSettings { it.copy(useGpuAcceleration = gpu) } }
                         )
 
                         SettingsSwitchRow(
+                            title = "Thermal Auto-Throttle",
+                            subtitle = "Step down FPS or switch to CPU XNNPACK when warm or low battery",
+                            checked = settings.thermalAutoThrottle,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(thermalAutoThrottle = enabled) } }
+                        )
+
+                        SettingsSwitchRow(
                             title = "HUD Viewfinder Grid",
-                            subtitle = "Show subtle holographic rule-of-thirds overlay",
+                            subtitle = "Rule-of-thirds overlay shown only when calibrated",
                             checked = settings.hudGridEnabled,
                             onCheckedChange = { grid -> viewModel.updateAppSettings { it.copy(hudGridEnabled = grid) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Lane Perspective Guides",
+                            subtitle = "Projected lane lines shown only when calibrated",
+                            checked = settings.laneGuidesEnabled,
+                            onCheckedChange = { lane -> viewModel.updateAppSettings { it.copy(laneGuidesEnabled = lane) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Long-Range ROI Zoom Pass",
+                            subtitle = "Extra center-crop detection pass for distant vehicles and signs",
+                            checked = settings.longRangeRoiEnabled,
+                            onCheckedChange = { roi -> viewModel.updateAppSettings { it.copy(longRangeRoiEnabled = roi) } }
                         )
                     }
                 }

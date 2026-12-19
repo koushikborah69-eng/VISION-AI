@@ -8,7 +8,9 @@ import com.visionai.smartcamera.domain.model.InstalledModelInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class ModelRepository(private val context: Context) {
 
@@ -74,7 +76,8 @@ class ModelRepository(private val context: Context) {
                     isQuantized = spec.isQuantized,
                     labels = labels,
                     isActive = activeModelId == id || (activeModelId == null && result.isEmpty()),
-                    isValidFlatBuffer = spec.isValidFlatBuffer
+                    isValidFlatBuffer = spec.isValidFlatBuffer,
+                    sha256 = computeSha256(copiedFile)
                 )
             }
         }
@@ -106,7 +109,8 @@ class ModelRepository(private val context: Context) {
                 isQuantized = spec.isQuantized,
                 labels = labels,
                 isActive = activeModelId == id || (activeModelId == null && result.isEmpty()),
-                isValidFlatBuffer = spec.isValidFlatBuffer
+                isValidFlatBuffer = spec.isValidFlatBuffer,
+                sha256 = computeSha256(file)
             )
         }
 
@@ -150,7 +154,8 @@ class ModelRepository(private val context: Context) {
                 isQuantized = spec.isQuantized,
                 labels = spec.embeddedLabels.ifEmpty { CocoLabels.EFFICIENTDET_COCO_90_LABELS },
                 isActive = true,
-                isValidFlatBuffer = true
+                isValidFlatBuffer = true,
+                sha256 = computeSha256(targetFile)
             )
         }
     }
@@ -199,5 +204,18 @@ class ModelRepository(private val context: Context) {
     companion object {
         fun isValidTfliteHeader(headerBytes: ByteArray): Boolean =
             TfliteModelInspector.isValidTfliteHeader(headerBytes)
+
+        fun computeSha256(file: File): String = runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = fis.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
     }
 }

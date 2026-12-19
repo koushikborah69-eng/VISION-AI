@@ -2,16 +2,21 @@ package com.visionai.smartcamera.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -19,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,6 +40,9 @@ import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
 import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun PrivacySettingsScreen(
@@ -42,6 +51,16 @@ fun PrivacySettingsScreen(
 ) {
     val context = LocalContext.current
     val privacy by viewModel.privacySettings.collectAsStateWithLifecycle()
+    val memoryRecords by viewModel.memoryRecords.collectAsStateWithLifecycle()
+    val timeFmt = remember { SimpleDateFormat("dd MMM HH:mm:ss", Locale.US) }
+
+    val exportDiagLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportDiagnosticsJson(uri)
+        }
+    }
 
     val cameraGranted = ContextCompat.checkSelfPermission(
         context, Manifest.permission.CAMERA
@@ -54,7 +73,7 @@ fun PrivacySettingsScreen(
         containerColor = ObsidianBlack,
         topBar = {
             VisionTopBar(
-                title = "Privacy Settings",
+                title = "Privacy & Diagnostics",
                 subtitle = "Zero-Upload On-Device Defaults",
                 onBack = onBack
             )
@@ -129,6 +148,45 @@ fun PrivacySettingsScreen(
                         Text("• Camera: ${if (cameraGranted) "Granted" else "Not Granted"}", color = TextPrimary)
                         Text("• Microphone (Optional): ${if (micGranted) "Granted" else "Not Granted"}", color = TextPrimary)
                         Text("• Broad Storage Permissions: Not Requested (Uses MediaStore & Android Photo Picker)", color = TextSecondary)
+                    }
+                }
+
+                Surface(color = NavySurface, shape = MaterialTheme.shapes.medium) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Offline Event Timeline (Metadata Only)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = HologramCyan
+                        )
+                        Text(
+                            text = "Stored records in local Room database: ${memoryRecords.size}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        val latest = memoryRecords.take(5)
+                        if (latest.isEmpty()) {
+                            Text("No events logged yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        } else {
+                            latest.forEach { rec ->
+                                Text(
+                                    text = "• ${timeFmt.format(Date(rec.timestampMs))} — ${rec.objectName} (${(rec.confidence * 100).toInt()}%, ${rec.sourceMode})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { exportDiagLauncher.launch("visionai_diagnostics_${System.currentTimeMillis()}.json") },
+                            colors = ButtonDefaults.buttonColors(containerColor = HologramCyan, contentColor = ObsidianBlack),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_diagnostics_button")
+                        ) {
+                            Text("Export Diagnostics JSON")
+                        }
                     }
                 }
             }

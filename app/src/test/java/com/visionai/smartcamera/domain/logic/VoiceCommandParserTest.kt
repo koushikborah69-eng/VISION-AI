@@ -23,7 +23,7 @@ class VoiceCommandParserTest {
     @Test
     fun `builds truthful Hindi announcement when model is inactive vs active`() {
         val inactiveMsg = VoiceCommandParser.buildHindiSceneAnnouncement(emptyList(), isModelActive = false)
-        assertTrue(inactiveMsg.contains("install nahi hai"))
+        assertTrue(inactiveMsg.contains("लोड नहीं है"))
 
         val tracks = listOf(
             TrackedObject(1, "car", ObjectCategory.CAR, 0.9f, NormalizedBox(0.1f, 0.2f, 0.4f, 0.6f), 1L, 1L, 2),
@@ -31,7 +31,7 @@ class VoiceCommandParserTest {
             TrackedObject(3, "bicycle", ObjectCategory.BIKE, 0.82f, NormalizedBox(0.7f, 0.2f, 0.9f, 0.6f), 1L, 1L, 2)
         )
         val activeMsg = VoiceCommandParser.buildHindiSceneAnnouncement(tracks, isModelActive = true)
-        assertTrue(activeMsg.contains("do bikes"))
-        assertTrue(activeMsg.contains("ek car"))
+        assertTrue(activeMsg.contains("दो बाइक"))
+        assertTrue(activeMsg.contains("एक कार"))
     }
 }

@@ -41,7 +41,9 @@ fun SpeedCalibrationDialog(
     initial: CameraCalibrationConfig,
     activeFrameWidth: Int = initial.frameWidthPx,
     onDismiss: () -> Unit,
-    onSave: (CameraCalibrationConfig) -> Unit
+    onSave: (CameraCalibrationConfig) -> Unit,
+    onAutoHorizon: (() -> Unit)? = null,
+    onReset: (() -> Unit)? = null
 ) {
     val defaultFocal = if (initial.focalLengthPx > 0f) {
         initial.focalLengthPx.toInt().toString()
@@ -53,11 +55,12 @@ fun SpeedCalibrationDialog(
     var heightText by remember { mutableStateOf(initial.cameraHeightMeters.toString()) }
     var horizonText by remember { mutableStateOf("%.2f".format(initial.horizonYRatio)) }
     var egoSpeedKmhText by remember { mutableStateOf((initial.egoSpeedMetersPerSec * 3.6f).toInt().toString()) }
+    var hoodMask by remember { mutableStateOf(initial.hoodMaskRatio) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavySurface,
-        title = { Text("Speed & Distance Calibration", color = TextPrimary) },
+        title = { Text("Horizon & Speed Calibration", color = TextPrimary) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -71,7 +74,7 @@ fun SpeedCalibrationDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Enable Calibrated Speed", color = TextPrimary)
                         Text(
-                            text = if (calibrated) "ON — Speed estimates enabled" else "OFF — Tap switch or preset to enable",
+                            text = if (calibrated) "ON — Speed & distance enabled" else "OFF — Shows UNCALIBRATED",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (calibrated) HologramCyan else HazardAmber
                         )
@@ -81,6 +84,33 @@ fun SpeedCalibrationDialog(
                         onCheckedChange = { calibrated = it },
                         modifier = Modifier.testTag("calibration_enable_switch")
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onAutoHorizon != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onAutoHorizon,
+                            modifier = Modifier.weight(1f).testTag("calibration_auto_horizon_button")
+                        ) {
+                            Text("Auto Horizon", color = HologramCyan, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (onReset != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                calibrated = false
+                                horizonText = "0.50"
+                                hoodMask = 0f
+                                onReset()
+                            },
+                            modifier = Modifier.weight(1f).testTag("calibration_reset_button")
+                        ) {
+                            Text("Reset", color = HazardAmber, maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
 
                 Text(
@@ -128,7 +158,7 @@ fun SpeedCalibrationDialog(
                 OutlinedTextField(
                     value = heightText,
                     onValueChange = { heightText = it },
-                    label = { Text("Camera Mount Height (m)") },
+                    label = { Text("Mount Height (m)") },
                     singleLine = true
                 )
                 OutlinedTextField(
@@ -144,7 +174,22 @@ fun SpeedCalibrationDialog(
                     singleLine = true
                 )
                 Text(
-                    text = "Note: Monocular camera speed is always labeled ESTIMATED. For best accuracy, measure your camera focal length at a known object distance (e.g. 10m). Leave disabled if uncalibrated.",
+                    text = "Hood / Dashboard Mask: ${(hoodMask * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary
+                )
+                androidx.compose.material3.Slider(
+                    value = hoodMask,
+                    onValueChange = { hoodMask = it },
+                    valueRange = 0f..0.35f,
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = HologramCyan,
+                        activeTrackColor = HologramCyan
+                    ),
+                    modifier = Modifier.testTag("calibration_hood_mask_slider")
+                )
+                Text(
+                    text = "Note: Monocular camera speed is estimated. Stationary classes (signs/lights) are clamped to 0 km/h. Disable calibration indoors to show UNCALIBRATED.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HazardAmber
                 )
@@ -165,7 +210,8 @@ fun SpeedCalibrationDialog(
                             cameraHeightMeters = height,
                             horizonYRatio = horizon,
                             egoSpeedMetersPerSec = egoMps,
-                            referenceFrameWidthPx = refWidth
+                            referenceFrameWidthPx = refWidth,
+                            hoodMaskRatio = hoodMask.coerceIn(0f, 0.35f)
                         )
                     )
                 },

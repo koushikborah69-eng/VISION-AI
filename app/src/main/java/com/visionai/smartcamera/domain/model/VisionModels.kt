@@ -115,7 +115,8 @@ data class CameraCalibrationConfig(
     val frameWidthPx: Int = 640,
     val frameHeightPx: Int = 480,
     val horizonYRatio: Float = 0.50f,
-    val referenceFrameWidthPx: Int = 0
+    val referenceFrameWidthPx: Int = 0,
+    val hoodMaskRatio: Float = 0.0f
 ) {
     /**
      * Scales the saved focal length when the active camera analysis frame width changes
@@ -126,6 +127,19 @@ data class CameraCalibrationConfig(
         if (referenceFrameWidthPx <= 0 || frameWidthPx <= 0) return focalLengthPx
         return focalLengthPx * (frameWidthPx.toFloat() / referenceFrameWidthPx.toFloat())
     }
+}
+
+enum class HudMode(val displayLabel: String) {
+    DASHBOARD("DASHBOARD"),
+    DASHCAM("DASHCAM"),
+    OCR_SCAN("OCR SCAN")
+}
+
+enum class PerformancePreset(val displayName: String, val fps: Int) {
+    BATTERY_SAVER("Battery Saver", 1),
+    BALANCED("Balanced", 5),
+    DASHCAM("Dashcam", 9),
+    CUSTOM("Custom", 6)
 }
 
 data class SceneConditionMetrics(
@@ -198,16 +212,21 @@ data class InstalledModelInfo(
     val isQuantized: Boolean = true,
     val labels: List<String> = emptyList(),
     val isActive: Boolean = false,
-    val isValidFlatBuffer: Boolean = false
+    val isValidFlatBuffer: Boolean = false,
+    val sha256: String = ""
 )
 
 data class AppSettings(
-    val inferenceFps: Int = 6,
-    val confidenceThreshold: Float = 0.35f,
+    val inferenceFps: Int = 5,
+    val confidenceThreshold: Float = 0.50f,
     val maxDetections: Int = 20,
     val useGpuAcceleration: Boolean = true,
     val autoSaveDashcamAlerts: Boolean = false,
-    val hudGridEnabled: Boolean = true
+    val hudGridEnabled: Boolean = true,
+    val laneGuidesEnabled: Boolean = true,
+    val thermalAutoThrottle: Boolean = true,
+    val longRangeRoiEnabled: Boolean = false,
+    val performancePreset: PerformancePreset = PerformancePreset.BALANCED
 )
 
 data class VoiceSettings(
@@ -216,7 +235,11 @@ data class VoiceSettings(
     val announcementCooldownSec: Int = 8,
     val voiceCommandsEnabled: Boolean = false,
     val speechRate: Float = 1.0f,
-    val preferHindiLanguage: Boolean = true
+    val preferHindiLanguage: Boolean = true,
+    val vehicleCooldownSec: Int = 6,
+    val pedestrianCooldownSec: Int = 5,
+    val signCooldownSec: Int = 12,
+    val urgentRoadInterruptsOcr: Boolean = true
 )
 
 data class PrivacySettings(

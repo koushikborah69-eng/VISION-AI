@@ -69,8 +69,14 @@ class DashcamKinematicsEngine(
         val effectiveFocalPx = calibration.effectiveFocalLengthPx()
         val isCalValid = calibration.isCalibrated && effectiveFocalPx > 0f
 
+        val hoodMaskTop = if (calibration.hoodMaskRatio > 0.01f) {
+            (1f - calibration.hoodMaskRatio.coerceIn(0f, 0.35f))
+        } else {
+            1.01f
+        }
         val roadTracks = tracks.filter {
-            it.category.isVehicle || it.category == ObjectCategory.HUMAN || it.category == ObjectCategory.TRAFFIC_SIGN
+            val inRoadView = it.boundingBox.top < hoodMaskTop
+            inRoadView && (it.category.isVehicle || it.category == ObjectCategory.HUMAN || it.category == ObjectCategory.TRAFFIC_SIGN)
         }
 
         val telemetries = mutableListOf<VehicleTelemetry>()
@@ -220,8 +226,12 @@ class DashcamKinematicsEngine(
                     }
                 }
             } else {
-                speedNote = "Static sign"
-                reliability = SpeedReliability.UNAVAILABLE
+                // Clamp stationary infrastructure (traffic signs, lights, hydrants) strictly to 0 km/h
+                speedKmh = 0f
+                isSpeedAvailable = true
+                isStationary = true
+                speedNote = "Stationary class (clamped 0 km/h)"
+                reliability = SpeedReliability.CALIBRATED_ESTIMATE
             }
 
             if (isKinematicsTarget && !isSpeedAvailable) {
@@ -255,23 +265,21 @@ class DashcamKinematicsEngine(
                 )
             }
 
-            if (isKinematicsTarget) {
-                telemetries += VehicleTelemetry(
-                    trackId = track.trackId,
-                    label = track.label,
-                    category = track.category,
-                    confidence = track.confidence,
-                    boundingBox = track.boundingBox,
-                    estimatedDistanceMeters = estimatedDistance,
-                    isDistanceEstimated = estimatedDistance != null,
-                    estimatedSpeedKmh = speedKmh,
-                    isSpeedAvailable = isSpeedAvailable,
-                    speedStatusNote = speedNote,
-                    speedReliability = reliability,
-                    isStationary = isStationary,
-                    distanceMethod = distanceMethod
-                )
-            }
+            telemetries += VehicleTelemetry(
+                trackId = track.trackId,
+                label = track.label,
+                category = track.category,
+                confidence = track.confidence,
+                boundingBox = track.boundingBox,
+                estimatedDistanceMeters = estimatedDistance,
+                isDistanceEstimated = estimatedDistance != null,
+                estimatedSpeedKmh = speedKmh,
+                isSpeedAvailable = isSpeedAvailable,
+                speedStatusNote = speedNote,
+                speedReliability = reliability,
+                isStationary = isStationary,
+                distanceMethod = distanceMethod
+            )
         }
 
         return telemetries to hazards.distinctBy { it.id }
