@@ -58,9 +58,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.visionai.smartcamera.ui.components.CameraPermissionRationaleCard
 import com.visionai.smartcamera.ui.components.HolographicScannerOverlay
+import com.visionai.smartcamera.ui.components.LiveDetectionPanel
 import com.visionai.smartcamera.ui.components.MissingModelBanner
 import com.visionai.smartcamera.ui.components.ModelStatusBadge
 import com.visionai.smartcamera.ui.theme.AlertCrimson
@@ -158,6 +161,8 @@ fun MainCameraScreen(
 
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var showOpticsControls by remember { mutableStateOf(false) }
+    var topHudHeightPx by remember { mutableIntStateOf(0) }
+    var bottomHudHeightPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.navCommands.collect { cmd ->
@@ -224,7 +229,9 @@ fun MainCameraScreen(
             isScanning = isScanning,
             showHudGrid = appSettings.hudGridEnabled,
             frameWidth = analysisFrameSize.first,
-            frameHeight = analysisFrameSize.second
+            frameHeight = analysisFrameSize.second,
+            safeTopPx = topHudHeightPx.toFloat(),
+            safeBottomPx = bottomHudHeightPx.toFloat()
         )
 
         // Top HUD Controls
@@ -232,6 +239,7 @@ fun MainCameraScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
+                .onSizeChanged { topHudHeightPx = it.height }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(ObsidianBlack.copy(alpha = 0.85f), Color.Transparent)
@@ -400,6 +408,7 @@ fun MainCameraScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .onSizeChanged { bottomHudHeightPx = it.height }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.92f))
@@ -409,6 +418,13 @@ fun MainCameraScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            LiveDetectionPanel(
+                tracks = trackedObjects,
+                isScanning = isScanning,
+                isModelReady = modelStatus is com.visionai.smartcamera.domain.model.ModelStatus.Ready,
+                confidenceThreshold = appSettings.confidenceThreshold
+            )
+
             AnimatedVisibility(visible = showOpticsControls) {
                 Surface(
                     color = DeepNavy.copy(alpha = 0.92f),

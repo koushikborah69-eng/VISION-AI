@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
@@ -44,11 +47,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextMeasurer
@@ -60,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionai.smartcamera.R
 import com.visionai.smartcamera.domain.logic.CoordinateMapper
+import com.visionai.smartcamera.domain.logic.LabelPlacement
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.ObjectCategory
 import com.visionai.smartcamera.domain.model.TrackedObject
@@ -76,6 +82,16 @@ import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
 
+/**
+ * High-contrast cyan / green palette for live bounding boxes and matching panel indicators.
+ */
+fun detectionOverlayColor(category: ObjectCategory): Color = when (category) {
+    ObjectCategory.HUMAN,
+    ObjectCategory.ANIMAL,
+    ObjectCategory.BIRD -> NeonMint
+    else -> HologramCyan
+}
+
 @Composable
 fun HolographicScannerOverlay(
     tracks: List<TrackedObject>,
@@ -83,6 +99,8 @@ fun HolographicScannerOverlay(
     showHudGrid: Boolean,
     frameWidth: Int = 0,
     frameHeight: Int = 0,
+    safeTopPx: Float = 0f,
+    safeBottomPx: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
@@ -97,7 +115,11 @@ fun HolographicScannerOverlay(
         label = "scan_line"
     )
 
-    Canvas(modifier = modifier.fillMaxSize()) {
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("detection_overlay_canvas")
+    ) {
         val w = size.width
         val h = size.height
 
@@ -109,13 +131,13 @@ fun HolographicScannerOverlay(
             drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), strokeWidth = 1.dp.toPx())
         }
 
-        if (isScanning) {
+        if (isScanning && tracks.isEmpty()) {
             val scanY = h * scanProgress
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        HologramCyan.copy(alpha = 0.16f),
+                        HologramCyan.copy(alpha = 0.14f),
                         Color.Transparent
                     ),
                     startY = (scanY - 36.dp.toPx()).coerceAtLeast(0f),
@@ -125,7 +147,7 @@ fun HolographicScannerOverlay(
                 size = Size(w, 72.dp.toPx())
             )
             drawLine(
-                color = HologramCyan.copy(alpha = 0.55f),
+                color = HologramCyan.copy(alpha = 0.45f),
                 start = Offset(16.dp.toPx(), scanY),
                 end = Offset(w - 16.dp.toPx(), scanY),
                 strokeWidth = 1.5.dp.toPx()
@@ -135,11 +157,25 @@ fun HolographicScannerOverlay(
         val labelStyle = TextStyle(
             color = ObsidianBlack,
             fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.sp
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 13.sp
         )
 
-        tracks.forEach { track ->
+        val borderWidth = 2.5.dp.toPx()
+        val shadowWidth = 5.dp.toPx()
+        val cornerStrokePx = 4.dp.toPx()
+        val cornerShadowPx = 6.5.dp.toPx()
+        val padH = 8.dp.toPx()
+        val padV = 4.dp.toPx()
+        val pillCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+        val marginPx = 6.dp.toPx()
+        val gapPx = 4.dp.toPx()
+        val occupiedLabels = mutableListOf<LabelPlacement>()
+
+        val sortedTracks = tracks.sortedByDescending { it.confidence }
+
+        // Pass 1: Draw all visible bounding boxes so labels always render cleanly on top.
+        val visibleItems = sortedTracks.mapNotNull { track ->
             val mapped = CoordinateMapper.mapFillCenterBox(
                 box = track.boundingBox,
                 frameWidth = frameWidth,
@@ -148,68 +184,246 @@ fun HolographicScannerOverlay(
                 viewHeight = h,
                 mirrorHorizontally = false // Analysis bitmap is already mirrored for front camera
             )
+            if (!mapped.isVisible) null else track to mapped
+        }
+
+        for ((track, mapped) in visibleItems) {
             val left = mapped.left
             val top = mapped.top
             val right = mapped.right
             val bottom = mapped.bottom
-            val boxW = (right - left).coerceAtLeast(12f)
-            val boxH = (bottom - top).coerceAtLeast(12f)
+            val boxW = mapped.width
+            val boxH = mapped.height
+            val boxColor = detectionOverlayColor(track.category)
 
-            val boxColor = when {
-                track.category.isVehicle -> ElectricBlue
-                track.category == ObjectCategory.HUMAN -> NeonMint
-                track.category == ObjectCategory.TRAFFIC_SIGN -> HazardAmber
-                else -> HologramCyan
-            }
-
+            // Subtle translucent tint for instant figure-ground separation
             drawRect(
-                color = boxColor.copy(alpha = 0.10f),
+                color = boxColor.copy(alpha = 0.12f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH)
             )
+            // Dark contrast halo so cyan/green box stays readable over bright backgrounds
             drawRect(
-                color = boxColor.copy(alpha = 0.55f),
+                color = Color.Black.copy(alpha = 0.70f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+                style = Stroke(width = shadowWidth)
+            )
+            // Crisp full-opacity cyan/green box border
+            drawRect(
+                color = boxColor,
+                topLeft = Offset(left, top),
+                size = Size(boxW, boxH),
+                style = Stroke(width = borderWidth)
             )
 
-            // Corner HUD brackets
-            val cornerLen = minOf(18.dp.toPx(), boxW * 0.25f, boxH * 0.25f)
-            val strokePx = 3.dp.toPx()
-            // Top-Left
-            drawLine(boxColor, Offset(left, top), Offset(left + cornerLen, top), strokePx, StrokeCap.Round)
-            drawLine(boxColor, Offset(left, top), Offset(left, top + cornerLen), strokePx, StrokeCap.Round)
-            // Top-Right
-            drawLine(boxColor, Offset(right, top), Offset(right - cornerLen, top), strokePx, StrokeCap.Round)
-            drawLine(boxColor, Offset(right, top), Offset(right, top + cornerLen), strokePx, StrokeCap.Round)
-            // Bottom-Left
-            drawLine(boxColor, Offset(left, bottom), Offset(left + cornerLen, bottom), strokePx, StrokeCap.Round)
-            drawLine(boxColor, Offset(left, bottom), Offset(left, bottom - cornerLen), strokePx, StrokeCap.Round)
-            // Bottom-Right
-            drawLine(boxColor, Offset(right, bottom), Offset(right - cornerLen, bottom), strokePx, StrokeCap.Round)
-            drawLine(boxColor, Offset(right, bottom), Offset(right, bottom - cornerLen), strokePx, StrokeCap.Round)
+            // High-visibility corner brackets
+            val cornerLen = minOf(22.dp.toPx(), boxW * 0.28f, boxH * 0.28f)
+            if (cornerLen >= 4f) {
+                val shadowColor = Color.Black.copy(alpha = 0.78f)
+                // Shadow corners
+                drawLine(shadowColor, Offset(left, top), Offset(left + cornerLen, top), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(left, top), Offset(left, top + cornerLen), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(right, top), Offset(right - cornerLen, top), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(right, top), Offset(right, top + cornerLen), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
+                drawLine(shadowColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
 
-            val pct = (track.confidence * 100).toInt()
-            val caption = "#${track.trackId} ${track.label.uppercase()} $pct%"
-            val measured = textMeasurer.measure(caption, style = labelStyle)
-            val padH = 6.dp.toPx()
-            val padV = 3.dp.toPx()
-            val pillW = measured.size.width + padH * 2
-            val pillH = measured.size.height + padV * 2
-            val pillTop = (top - pillH - 2.dp.toPx()).coerceAtLeast(4.dp.toPx())
-            val pillLeft = left.coerceIn(4.dp.toPx(), (w - pillW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                // Foreground cyan/green corners
+                drawLine(boxColor, Offset(left, top), Offset(left + cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(left, top), Offset(left, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(right, top), Offset(right - cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(right, top), Offset(right, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                drawLine(boxColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+            }
+        }
 
+        // Pass 2: Draw high-contrast labels above each box (or inside top edge if near top bar).
+        for ((track, mapped) in visibleItems) {
+            val boxColor = detectionOverlayColor(track.category)
+            val caption = CoordinateMapper.formatDetectionLabel(track.label, track.confidence)
+            val measured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
+            val pillW = measured.size.width + padH * 2f
+            val pillH = measured.size.height + padV * 2f
+
+            val placement = CoordinateMapper.computeLabelPlacement(
+                box = mapped,
+                pillWidth = pillW,
+                pillHeight = pillH,
+                viewWidth = w,
+                viewHeight = h,
+                safeTopPx = safeTopPx,
+                safeBottomPx = safeBottomPx,
+                marginPx = marginPx,
+                gapPx = gapPx,
+                occupied = occupiedLabels
+            )
+            occupiedLabels += placement
+
+            // Solid pill background + crisp dark border for maximum readability
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.80f),
+                topLeft = Offset(placement.left - 1.dp.toPx(), placement.top - 1.dp.toPx()),
+                size = Size(pillW + 2.dp.toPx(), pillH + 2.dp.toPx()),
+                cornerRadius = pillCorner
+            )
             drawRoundRect(
                 color = boxColor,
-                topLeft = Offset(pillLeft, pillTop),
+                topLeft = Offset(placement.left, placement.top),
                 size = Size(pillW, pillH),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                cornerRadius = pillCorner
             )
             drawText(
                 textLayoutResult = measured,
-                topLeft = Offset(pillLeft + padH, pillTop + padV)
+                topLeft = Offset(placement.left + padH, placement.top + padV)
             )
+        }
+    }
+}
+
+@Composable
+fun LiveDetectionPanel(
+    tracks: List<TrackedObject>,
+    isScanning: Boolean,
+    isModelReady: Boolean,
+    confidenceThreshold: Float,
+    modifier: Modifier = Modifier
+) {
+    val sorted = tracks.sortedByDescending { it.confidence }
+    val hasDetections = sorted.isNotEmpty()
+    val accentColor = if (hasDetections) NeonMint else HologramCyan
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("live_detection_panel"),
+        color = DeepNavy.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = accentColor.copy(alpha = if (hasDetections) 0.65f else 0.35f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(
+                                if (hasDetections) NeonMint else if (isScanning && isModelReady) HologramCyan else HazardAmber,
+                                CircleShape
+                            )
+                    )
+                    Text(
+                        text = if (hasDetections) {
+                            "LIVE DETECTIONS (${sorted.size})"
+                        } else {
+                            "LIVE DETECTIONS"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = accentColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = "≥${(confidenceThreshold * 100f).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            if (!hasDetections) {
+                Text(
+                    text = when {
+                        !isModelReady -> "No object detected • Model loading"
+                        !isScanning -> "No object detected • AI paused"
+                        else -> "No object detected"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                    modifier = Modifier.testTag("no_object_detected_text")
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 112.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    sorted.forEach { track ->
+                        val itemColor = detectionOverlayColor(track.category)
+                        val pct = (track.confidence * 100f).toInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detection_item_${track.trackId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(itemColor, CircleShape)
+                                )
+                                Text(
+                                    text = track.label.uppercase(),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = itemColor.copy(alpha = 0.20f),
+                                shape = RoundedCornerShape(6.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, itemColor.copy(alpha = 0.65f))
+                            ) {
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = itemColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

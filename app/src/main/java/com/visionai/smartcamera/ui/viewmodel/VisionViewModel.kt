@@ -289,6 +289,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val currentStatus = _modelStatus.value
         val modelReady = currentStatus is ModelStatus.Ready
         if (!_isScanningEnabled.value || !modelReady) {
+            clearLiveDetections()
             _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
                 tracks = emptyList(),
                 isModelActive = modelReady,
@@ -311,6 +312,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _lastInferenceError.value = result.errorMessage
 
         if (result.errorMessage != null) {
+            clearLiveDetections()
             return
         }
 
@@ -445,6 +447,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun unbindCamera() {
         cameraManager.unbind()
+        clearLiveDetections()
+    }
+
+    fun clearLiveDetections() {
+        _trackedObjects.value = emptyList()
+        _vehicleTelemetries.value = emptyList()
+        _dashcamHazards.value = emptyList()
+        tracker.reset()
     }
 
     fun switchCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {

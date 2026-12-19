@@ -18,6 +18,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -132,9 +133,20 @@ class CameraControllerManager(
                     return@addListener
                 }
 
-                val preview = Preview.Builder().build().apply {
-                    surfaceProvider = previewView.surfaceProvider
-                }
+                val displayRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
+                val sharedAspectRatio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+
+                val previewResolution = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(sharedAspectRatio)
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(previewResolution)
+                    .setTargetRotation(displayRotation)
+                    .build()
+                    .apply {
+                        surfaceProvider = previewView.surfaceProvider
+                    }
 
                 val imgCapture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -147,6 +159,7 @@ class CameraControllerManager(
                 val vidCapture = VideoCapture.withOutput(recorder)
 
                 val analysisResolution = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(sharedAspectRatio)
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             Size(640, 480),
@@ -159,6 +172,7 @@ class CameraControllerManager(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setResolutionSelector(analysisResolution)
+                    .setTargetRotation(displayRotation)
                     .build()
                     .apply {
                         setAnalyzer(analysisExecutor) { imageProxy ->
@@ -209,7 +223,12 @@ class CameraControllerManager(
                     exposureRange = expRange.lower..expRange.upper,
                     errorMessage = if (videoSupported) null else "Video recording disabled on this camera to keep live AI analysis active."
                 )
-                Log.i(TAG, "Camera bound successfully: back=$useBackCamera, videoSupported=$videoSupported")
+                Log.i(
+                    TAG,
+                    "Camera bound successfully: back=$useBackCamera, videoSupported=$videoSupported, " +
+                        "previewRes=${preview.resolutionInfo?.resolution}, analysisRes=${analysis.resolutionInfo?.resolution}, " +
+                        "targetRot=$displayRotation"
+                )
 
                 if (_hardwareState.value.torchEnabled && camInfo.hasFlashUnit()) {
                     boundCamera.cameraControl.enableTorch(true)

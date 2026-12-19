@@ -139,12 +139,17 @@ fun DashcamScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val safeTop = if (hazards.isNotEmpty()) with(density) { 84.dp.toPx() } else 0f
+                val safeBottom = with(density) { 48.dp.toPx() }
                 HolographicScannerOverlay(
                     tracks = trackedObjects,
                     isScanning = true,
                     showHudGrid = appSettings.hudGridEnabled,
                     frameWidth = analysisFrameSize.first,
-                    frameHeight = analysisFrameSize.second
+                    frameHeight = analysisFrameSize.second,
+                    safeTopPx = safeTop,
+                    safeBottomPx = safeBottom
                 )
 
                 if (hazards.isNotEmpty()) {
