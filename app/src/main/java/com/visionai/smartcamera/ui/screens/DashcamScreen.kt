@@ -132,7 +132,6 @@ fun DashcamScreen(
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                         }.also { pv ->
                             previewViewRef = pv
-                            viewModel.bindCamera(lifecycleOwner, pv, useBackCamera = true)
                         }
                     },
                     modifier = Modifier.fillMaxSize()

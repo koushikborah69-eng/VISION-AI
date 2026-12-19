@@ -217,11 +217,12 @@ fun HolographicScannerOverlay(
 fun ModelStatusBadge(
     status: ModelStatus,
     fps: Float,
+    objectCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val (dotColor, text) = when (status) {
-        is ModelStatus.Ready -> NeonMint to "LiteRT ${status.accelerator} • ${"%.1f".format(fps)} FPS"
-        ModelStatus.Loading -> HazardAmber to "Loading LiteRT..."
+        is ModelStatus.Ready -> NeonMint to "${status.accelerator} • ${"%.1f".format(fps)} FPS • $objectCount obj"
+        ModelStatus.Loading -> HazardAmber to "Loading TFLite..."
         ModelStatus.NotInstalled -> HazardAmber to "No .tflite Model"
         is ModelStatus.Error -> AlertCrimson to "Model Error"
     }

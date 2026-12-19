@@ -2,47 +2,68 @@ package com.visionai.smartcamera.data.model
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.google.ai.edge.litert.Accelerator
-import com.google.ai.edge.litert.CompiledModel
-import com.google.ai.edge.litert.TensorBuffer
 import com.visionai.smartcamera.domain.logic.CocoLabels
 import com.visionai.smartcamera.domain.logic.DetectionPostProcessor
-import com.visionai.smartcamera.domain.model.DetectedObject
+import com.visionai.smartcamera.domain.model.InferenceResult
 import com.visionai.smartcamera.domain.model.ModelStatus
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import org.tensorflow.lite.DataType
+import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.TensorFlowLite
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 
 private const val TAG = "LiteRtObjectDetector"
+private const val DEFAULT_MAX_DETECTIONS = 25
 
 /**
- * On-device LiteRT (.tflite) object detector using CompiledModel.
- * Supports UINT8, INT8, and FLOAT32 4-output SSD / EfficientDet-Lite models.
- * Runs create, run, and close on a dedicated single-thread background dispatcher.
- * Never fabricates detections when no valid model file is installed.
+ * On-device object detector using org.tensorflow.lite.Interpreter bundled inside
+ * LiteRT 2.3.0 (libLiteRt.so). Supports UINT8, INT8, and FLOAT32 4-output
+ * EfficientDet-Lite / SSD MobileNet models with dynamic post-process shapes.
+ *
+ * Uses Interpreter instead of CompiledModel because CompiledModel's
+ * TensorType.ElementType lacks UINT8 and fails/returns empty buffers on
+ * EfficientDet-Lite0's dynamic TFLite_Detection_PostProcess output tensors.
  */
 class LiteRtObjectDetector {
 
     private val inferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "visionai-litert-thread").apply { isDaemon = true }
+        Thread(runnable, "visionai-tflite-thread").apply { isDaemon = true }
     }
     private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
 
-    private var compiledModel: CompiledModel? = null
-    private var inputBuffers: List<TensorBuffer> = emptyList()
-    private var outputBuffers: List<TensorBuffer> = emptyList()
+    private var interpreter: Interpreter? = null
+    private var modelMappedBuffer: MappedByteBuffer? = null
     private var inputWidth: Int = 320
     private var inputHeight: Int = 320
-    private var inputType: String = "UINT8"
-    private var activeLabels: List<String> = CocoLabels.EFFICIENTDET_COCO_90_LABELS
-    private var activePath: String? = null
-    private var activeAcceleratorName: String = "CPU"
+    private var inputDataType: DataType = DataType.UINT8
+    private var inputScale: Float = 0f
+    private var inputZeroPoint: Int = 0
+    private var inputByteBuffer: ByteBuffer? = null
 
-    // Reused preprocessing buffers to reduce GC churn on mid-range (6 GB RAM) devices
+    private var outputBuffers: Array<ByteBuffer> = emptyArray()
+    private var outputSlotMap: OutputSlotMap = OutputSlotMap()
+
     private var pixelBuffer: IntArray = IntArray(0)
-    private var byteInputBuffer: ByteArray = ByteArray(0)
-    private var floatInputBuffer: FloatArray = FloatArray(0)
+    private var activeLabels: List<String> = CocoLabels.EFFICIENTDET_COCO_90_LABELS
+    private var activeAcceleratorName: String = "CPU"
+    private var inputSpecSummary: String = ""
+    private var outputSpecSummary: String = ""
+    private var totalInferences: Long = 0L
+
+    private data class OutputSlotMap(
+        val boxesIdx: Int = 0,
+        val classesIdx: Int = 1,
+        val scoresIdx: Int = 2,
+        val countIdx: Int = 3,
+        val maxDetections: Int = DEFAULT_MAX_DETECTIONS
+    )
 
     suspend fun loadModel(
         modelPath: String?,
@@ -57,65 +78,131 @@ class LiteRtObjectDetector {
         releaseInternal()
 
         if (modelPath.isNullOrBlank()) {
+            logWarn("loadModel called with blank path")
             return@withContext ModelStatus.NotInstalled
         }
         val file = File(modelPath)
         if (!file.exists() || !file.canRead()) {
+            logError("Model file missing or unreadable: $modelPath")
             return@withContext ModelStatus.NotInstalled
         }
 
         val spec = TfliteModelInspector.inspectFile(file)
         if (!spec.isValidFlatBuffer) {
-            return@withContext ModelStatus.Error("Model file is not a valid TFLite FlatBuffer (missing TFL3 header).")
-        }
-        if (spec.outputCount in 1..3) {
-            return@withContext ModelStatus.Error(
-                "Model exposes ${spec.outputCount} output tensor(s). Expected 4 SSD/EfficientDet outputs (boxes, classes, scores, count)."
-            )
+            val msg = "Model file is not a valid TFLite FlatBuffer (missing TFL3 header): ${file.name}"
+            logError(msg)
+            return@withContext ModelStatus.Error(msg)
         }
 
-        inputWidth = if (spec.inputWidth > 0) spec.inputWidth else targetInputWidth
-        inputHeight = if (spec.inputHeight > 0) spec.inputHeight else targetInputHeight
-        inputType = spec.inputType.ifBlank { targetInputType }.uppercase()
         activeLabels = labels.takeIf { it.isNotEmpty() }
             ?: spec.embeddedLabels.takeIf { it.isNotEmpty() }
             ?: CocoLabels.EFFICIENTDET_COCO_90_LABELS
 
-        allocateReusableBuffers(inputWidth, inputHeight, inputType)
-
         return@withContext try {
-            val initialized = initializeWithAcceleratorFallback(
-                modelPath = modelPath,
-                preferGpu = preferGpu,
-                inputType = inputType,
-                elementCount = inputWidth * inputHeight * 3
+            val runtimeVersion = runCatching { TensorFlowLite.runtimeVersion() }.getOrDefault("unknown")
+            val schemaVersion = runCatching { TensorFlowLite.schemaVersion() }.getOrDefault("unknown")
+            Log.i(
+                TAG,
+                "Initializing TFLite/LiteRT interpreter: file=${file.name} (${file.length()} bytes), " +
+                    "runtime=$runtimeVersion, schema=$schemaVersion, preferGpu=$preferGpu"
             )
-            compiledModel = initialized.model
-            inputBuffers = initialized.inputs
-            outputBuffers = initialized.outputs
-            activePath = modelPath
-            activeAcceleratorName = initialized.acceleratorName
+
+            val mappedBuffer = tryMemoryMap(file)
+            val (interp, accelName) = createInterpreterWithFallback(file, mappedBuffer, preferGpu)
+            interp.allocateTensors()
+
+            val inCount = interp.inputTensorCount
+            val outCount = interp.outputTensorCount
+            if (inCount < 1 || outCount < 4) {
+                interp.close()
+                val msg = "Incompatible model tensors: inputs=$inCount, outputs=$outCount (need >=1 input and >=4 outputs)."
+                Log.e(TAG, msg)
+                return@withContext ModelStatus.Error(msg)
+            }
+
+            // Inspect ACTUAL runtime input tensor
+            val inTensor = interp.getInputTensor(0)
+            val inShape = inTensor.shape()
+            inputDataType = inTensor.dataType()
+            inputScale = inTensor.quantizationParams().scale
+            inputZeroPoint = inTensor.quantizationParams().zeroPoint
+            if (inShape.size == 4) {
+                inputHeight = inShape[1].coerceAtLeast(1)
+                inputWidth = inShape[2].coerceAtLeast(1)
+            } else {
+                inputWidth = if (spec.inputWidth > 0) spec.inputWidth else targetInputWidth
+                inputHeight = if (spec.inputHeight > 0) spec.inputHeight else targetInputHeight
+            }
+            val expectedInputBytes = inTensor.numBytes().coerceAtLeast(
+                inputWidth * inputHeight * 3 * inputDataType.byteSize()
+            )
+            inputSpecSummary = "${inputWidth}x$inputHeight ${inputDataType.name}"
+            Log.i(
+                TAG,
+                "Runtime INPUT[0]: name=${inTensor.name()}, shape=${inShape.contentToString()}, " +
+                    "dtype=${inputDataType.name}, numBytes=$expectedInputBytes, " +
+                    "quant(scale=$inputScale, zp=$inputZeroPoint)"
+            )
+
+            // Log ACTUAL runtime output tensors before warm-up
+            for (i in 0 until outCount) {
+                val ot = interp.getOutputTensor(i)
+                Log.i(
+                    TAG,
+                    "Runtime OUTPUT[$i] (pre-warmup): name=${ot.name()}, shape=${ot.shape().contentToString()}, " +
+                        "dtype=${ot.dataType().name}, numBytes=${ot.numBytes()}, numElements=${ot.numElements()}"
+                )
+            }
+
+            inputByteBuffer = ByteBuffer.allocateDirect(expectedInputBytes).order(ByteOrder.nativeOrder())
+            pixelBuffer = IntArray(inputWidth * inputHeight)
+
+            // Prepare dynamic-safe output buffers and run a real warm-up pass
+            outputSlotMap = resolveOutputSlotMap(interp, outCount)
+            outputBuffers = allocateOutputBuffers(interp, outCount, outputSlotMap)
+
+            val outputMap = buildOutputMap(outputBuffers)
+            inputByteBuffer?.clear()
+            interp.runForMultipleInputsOutputs(arrayOf(inputByteBuffer), outputMap)
+
+            // Re-inspect AFTER warm-up so dynamic shapes resolved by TFLite_Detection_PostProcess are captured
+            outputSlotMap = resolveOutputSlotMap(interp, outCount)
+            val resolvedOutputs = buildOutputSummary(interp, outCount)
+            outputSpecSummary = resolvedOutputs
+            Log.i(TAG, "Warm-up SUCCEEDED via $accelName. Post-warmup outputs: $resolvedOutputs")
+            Log.i(
+                TAG,
+                "Output slot map: boxes=${outputSlotMap.boxesIdx}, classes=${outputSlotMap.classesIdx}, " +
+                    "scores=${outputSlotMap.scoresIdx}, count=${outputSlotMap.countIdx}, maxDet=${outputSlotMap.maxDetections}, " +
+                    "labels=${activeLabels.size}"
+            )
+
+            // Re-allocate exact buffers if shapes expanded during warm-up
+            outputBuffers = allocateOutputBuffers(interp, outCount, outputSlotMap)
+
+            interpreter = interp
+            modelMappedBuffer = mappedBuffer
+            activeAcceleratorName = accelName
+            totalInferences = 0L
 
             val resolvedName = modelName.ifBlank {
                 file.name.removePrefix("bundled_").removeSuffix(".tflite").replace('_', ' ')
             }
-            Log.i(
-                TAG,
-                "Loaded $resolvedName ($modelVersion) via ${initialized.acceleratorName}: " +
-                    "${inputWidth}x$inputHeight $inputType, labels=${activeLabels.size}"
-            )
+            val tensorSummary = "$inputSpecSummary → ${outCount}out (${outputSlotMap.maxDetections} max)"
             ModelStatus.Ready(
-                accelerator = initialized.acceleratorName,
+                accelerator = accelName,
                 inputWidth = inputWidth,
                 inputHeight = inputHeight,
                 modelName = resolvedName,
                 modelVersion = modelVersion,
-                inputType = inputType
+                inputType = inputDataType.name,
+                tensorSummary = tensorSummary
             )
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to initialize LiteRT CompiledModel", e)
+            val detail = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "TFLite initialization failed."}"
+            Log.e(TAG, "Failed to initialize TFLite Interpreter: $detail", e)
             releaseInternal()
-            ModelStatus.Error(e.localizedMessage ?: "LiteRT initialization failed.")
+            ModelStatus.Error(detail)
         }
     }
 
@@ -124,62 +211,149 @@ class LiteRtObjectDetector {
         confidenceThreshold: Float,
         maxDetections: Int,
         timestampMs: Long
-    ): List<DetectedObject> = withContext(inferenceDispatcher) {
-        val model = compiledModel ?: return@withContext emptyList()
-        if (inputBuffers.isEmpty() || outputBuffers.size < 4) return@withContext emptyList()
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
-
-        val scaled = try {
-            Bitmap.createScaledBitmap(bitmap, inputWidth, inputHeight, true)
-        } catch (e: Throwable) {
-            Log.w(TAG, "Failed to scale camera frame for inference", e)
-            return@withContext emptyList()
+    ): InferenceResult = withContext(inferenceDispatcher) {
+        val interp = interpreter ?: return@withContext InferenceResult(
+            detections = emptyList(),
+            errorMessage = "Object detection interpreter is not initialized."
+        )
+        val inBuf = inputByteBuffer ?: return@withContext InferenceResult(
+            detections = emptyList(),
+            errorMessage = "Input tensor buffer is null."
+        )
+        if (outputBuffers.size < 4) {
+            return@withContext InferenceResult(
+                detections = emptyList(),
+                errorMessage = "Expected 4 output buffers, got ${outputBuffers.size}."
+            )
         }
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return@withContext InferenceResult(
+                detections = emptyList(),
+                errorMessage = "Skipped recycled or empty camera frame bitmap."
+            )
+        }
+
+        val startNs = System.nanoTime()
+        val scaled = try {
+            if (bitmap.width == inputWidth && bitmap.height == inputHeight) {
+                bitmap
+            } else {
+                Bitmap.createScaledBitmap(bitmap, inputWidth, inputHeight, true)
+            }
+        } catch (e: Throwable) {
+            val msg = "Bitmap resize failed (${bitmap.width}x${bitmap.height}→${inputWidth}x$inputHeight): ${e.localizedMessage}"
+            Log.e(TAG, msg, e)
+            return@withContext InferenceResult(emptyList(), errorMessage = msg)
+        }
+
         val argbBitmap = if (scaled.config == Bitmap.Config.ARGB_8888) {
             scaled
         } else {
             runCatching { scaled.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: run {
                 if (scaled !== bitmap) scaled.recycle()
-                return@withContext emptyList()
+                return@withContext InferenceResult(
+                    emptyList(),
+                    errorMessage = "Failed to convert camera bitmap to ARGB_8888 (was ${scaled.config})."
+                )
             }
         }
 
         return@withContext try {
-            when (inputType) {
-                "UINT8" -> {
-                    fillUnsignedRgbBytes(argbBitmap, inputWidth, inputHeight)
-                    inputBuffers[0].writeInt8(byteInputBuffer)
-                }
-                "INT8" -> {
-                    fillSignedRgbBytes(argbBitmap, inputWidth, inputHeight)
-                    inputBuffers[0].writeInt8(byteInputBuffer)
-                }
-                else -> {
-                    fillNormalizedFloats(argbBitmap, inputWidth, inputHeight)
-                    inputBuffers[0].writeFloat(floatInputBuffer)
+            fillInputBuffer(argbBitmap, inputWidth, inputHeight, inBuf)
+            val outputMap = buildOutputMap(outputBuffers)
+            interp.runForMultipleInputsOutputs(arrayOf(inBuf), outputMap)
+
+            val boxes = readFloatArray(outputBuffers[outputSlotMap.boxesIdx])
+            var classes = readFloatArray(outputBuffers[outputSlotMap.classesIdx])
+            var scores = readFloatArray(outputBuffers[outputSlotMap.scoresIdx])
+            val counts = readFloatArray(outputBuffers[outputSlotMap.countIdx])
+
+            val slotCount = minOf(scores.size, classes.size, boxes.size / 4)
+            if (slotCount <= 0) {
+                val msg = "Model returned empty output tensors: boxes=${boxes.size}, classes=${classes.size}, scores=${scores.size}, counts=${counts.size}"
+                Log.e(TAG, msg)
+                return@withContext InferenceResult(
+                    detections = emptyList(),
+                    inferenceTimeMs = (System.nanoTime() - startNs) / 1_000_000L,
+                    inputSpec = inputSpecSummary,
+                    outputSpec = outputSpecSummary,
+                    errorMessage = msg
+                )
+            }
+
+            // Runtime sanity check: if classes look like [0..1] probabilities and scores exceed 1.01, swap them.
+            if (shouldSwapClassesAndScores(classes, scores, slotCount)) {
+                Log.w(TAG, "Detected swapped classes/scores output order; auto-correcting.")
+                val tmp = classes
+                classes = scores
+                scores = tmp
+                outputSlotMap = outputSlotMap.copy(
+                    classesIdx = outputSlotMap.scoresIdx,
+                    scoresIdx = outputSlotMap.classesIdx
+                )
+            }
+
+            val rawCount = counts.firstOrNull()?.toInt()?.coerceIn(0, slotCount) ?: slotCount
+            val effectiveCount = if (rawCount > 0) rawCount else slotCount
+
+            var topScore = 0f
+            var topIdx = -1
+            for (i in 0 until effectiveCount) {
+                val s = scores[i]
+                if (s.isFinite() && s > topScore) {
+                    topScore = s
+                    topIdx = classes[i].toInt()
                 }
             }
-            model.run(inputBuffers, outputBuffers)
+            val topLabel = if (topIdx >= 0) CocoLabels.resolveLabel(topIdx, activeLabels) else ""
 
-            val boxes = outputBuffers[0].readFloat()
-            val classes = outputBuffers[1].readFloat()
-            val scores = outputBuffers[2].readFloat()
-            val counts = outputBuffers[3].readFloat()
-            val count = counts.firstOrNull()?.toInt() ?: scores.size
-
-            DetectionPostProcessor.parseSsdOutputs(
+            val detections = DetectionPostProcessor.parseSsdOutputs(
                 boxesFlat = boxes,
                 classesFlat = classes,
                 scoresFlat = scores,
-                detectionCount = count,
+                detectionCount = effectiveCount,
                 confidenceThreshold = confidenceThreshold,
                 maxDetections = maxDetections,
                 timestampMs = timestampMs,
                 labels = activeLabels
             )
+
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            totalInferences++
+            if (totalInferences == 1L || totalInferences % 15L == 0L || detections.isNotEmpty()) {
+                val firstBox = detections.firstOrNull()?.boundingBox
+                Log.d(
+                    TAG,
+                    "Frame #$totalInferences: src=${bitmap.width}x${bitmap.height} → $inputSpecSummary, " +
+                        "${elapsedMs}ms, rawCount=$rawCount, top='$topLabel' (${(topScore * 100).toInt()}%), " +
+                        "kept=${detections.size}/${effectiveCount} (thr=$confidenceThreshold)" +
+                        (firstBox?.let {
+                            " box=[${"%.2f".format(it.left)},${"%.2f".format(it.top)},${"%.2f".format(it.right)},${"%.2f".format(it.bottom)}]"
+                        } ?: "")
+                )
+            }
+
+            InferenceResult(
+                detections = detections,
+                inferenceTimeMs = elapsedMs,
+                rawDetectionCount = effectiveCount,
+                topRawScore = topScore,
+                topRawLabel = topLabel,
+                inputSpec = inputSpecSummary,
+                outputSpec = outputSpecSummary,
+                errorMessage = null
+            )
         } catch (e: Throwable) {
-            Log.e(TAG, "LiteRT frame inference failed", e)
-            emptyList()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val msg = "Inference error: ${e.javaClass.simpleName}: ${e.localizedMessage ?: "unknown"}"
+            Log.e(TAG, msg, e)
+            InferenceResult(
+                detections = emptyList(),
+                inferenceTimeMs = elapsedMs,
+                inputSpec = inputSpecSummary,
+                outputSpec = outputSpecSummary,
+                errorMessage = msg
+            )
         } finally {
             if (argbBitmap !== scaled) argbBitmap.recycle()
             if (scaled !== bitmap) scaled.recycle()
@@ -197,138 +371,210 @@ class LiteRtObjectDetector {
         }
     }
 
-    private data class InitializedModel(
-        val model: CompiledModel,
-        val inputs: List<TensorBuffer>,
-        val outputs: List<TensorBuffer>,
-        val acceleratorName: String
-    )
-
-    private fun initializeWithAcceleratorFallback(
-        modelPath: String,
-        preferGpu: Boolean,
-        inputType: String,
-        elementCount: Int
-    ): InitializedModel {
-        if (preferGpu) {
-            val gpuAttempt = runCatching {
-                createAndWarmUp(
-                    modelPath = modelPath,
-                    options = CompiledModel.Options(Accelerator.GPU, Accelerator.CPU),
-                    acceleratorName = "GPU + CPU",
-                    inputType = inputType,
-                    elementCount = elementCount
-                )
-            }
-            if (gpuAttempt.isSuccess) {
-                return gpuAttempt.getOrThrow()
-            }
-            Log.w(TAG, "GPU delegate initialization or warm-up failed, falling back to CPU", gpuAttempt.exceptionOrNull())
+    private fun tryMemoryMap(file: File): MappedByteBuffer? = runCatching {
+        FileInputStream(file).use { fis ->
+            fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, file.length())
         }
-        return createAndWarmUp(
-            modelPath = modelPath,
-            options = CompiledModel.Options(Accelerator.CPU),
-            acceleratorName = "CPU",
-            inputType = inputType,
-            elementCount = elementCount
+    }.onFailure {
+        Log.w(TAG, "Memory-mapping failed for ${file.name}, falling back to File load", it)
+    }.getOrNull()
+
+    private fun createInterpreterWithFallback(
+        file: File,
+        mappedBuffer: MappedByteBuffer?,
+        @Suppress("UNUSED_PARAMETER") preferGpu: Boolean
+    ): Pair<Interpreter, String> {
+        // EfficientDet-Lite0 contains custom op TFLite_Detection_PostProcess with dynamic outputs,
+        // which executes reliably on LiteRT's XNNPACK-accelerated CPU runtime.
+        val xnnpackAttempt = runCatching {
+            val opts = Interpreter.Options().apply {
+                setNumThreads(4)
+                setUseXNNPACK(true)
+            }
+            val interp = if (mappedBuffer != null) Interpreter(mappedBuffer, opts) else Interpreter(file, opts)
+            interp to "CPU (XNNPACK ×4)"
+        }
+        if (xnnpackAttempt.isSuccess) return xnnpackAttempt.getOrThrow()
+
+        Log.w(TAG, "XNNPACK init failed, retrying standard CPU interpreter", xnnpackAttempt.exceptionOrNull())
+        val fallbackOpts = Interpreter.Options().apply {
+            setNumThreads(2)
+            setUseXNNPACK(false)
+        }
+        val interp = if (mappedBuffer != null) {
+            mappedBuffer.rewind()
+            Interpreter(mappedBuffer, fallbackOpts)
+        } else {
+            Interpreter(file, fallbackOpts)
+        }
+        return interp to "CPU (×2)"
+    }
+
+    private fun resolveOutputSlotMap(interp: Interpreter, outCount: Int): OutputSlotMap {
+        var boxesIdx = -1
+        var countIdx = -1
+        val flatCandidates = mutableListOf<Pair<Int, Int>>() // (index, elements)
+
+        for (i in 0 until outCount) {
+            val t = interp.getOutputTensor(i)
+            val shape = t.shape()
+            val elems = t.numElements()
+            when {
+                shape.size == 3 && shape[2] == 4 -> boxesIdx = i
+                shape.size == 2 && shape[1] == 4 && elems > 4 -> boxesIdx = i
+                elems == 1 -> countIdx = i
+                elems > 1 -> flatCandidates += i to elems
+            }
+        }
+
+        if (boxesIdx == -1) boxesIdx = 0
+        if (countIdx == -1) countIdx = 3.coerceAtMost(outCount - 1)
+
+        val remaining = (0 until outCount).filter { it != boxesIdx && it != countIdx }
+        val classesIdx = remaining.getOrNull(0) ?: 1
+        val scoresIdx = remaining.getOrNull(1) ?: 2
+
+        val boxElems = interp.getOutputTensor(boxesIdx).numElements()
+        val inferredMaxDet = when {
+            boxElems >= 4 -> boxElems / 4
+            flatCandidates.isNotEmpty() -> flatCandidates.maxOf { it.second }
+            else -> DEFAULT_MAX_DETECTIONS
+        }.coerceIn(1, 100)
+
+        return OutputSlotMap(
+            boxesIdx = boxesIdx,
+            classesIdx = classesIdx,
+            scoresIdx = scoresIdx,
+            countIdx = countIdx,
+            maxDetections = inferredMaxDet
         )
     }
 
-    private fun createAndWarmUp(
-        modelPath: String,
-        options: CompiledModel.Options,
-        acceleratorName: String,
-        inputType: String,
-        elementCount: Int
-    ): InitializedModel {
-        val model = CompiledModel.create(modelPath, options)
-        var inputs: List<TensorBuffer> = emptyList()
-        var outputs: List<TensorBuffer> = emptyList()
-        try {
-            inputs = model.createInputBuffers()
-            outputs = model.createOutputBuffers()
-            if (inputs.isEmpty() || outputs.size < 4) {
-                error("Model must expose at least 1 input and 4 SSD/EfficientDet output tensors (boxes, classes, scores, count).")
+    private fun allocateOutputBuffers(
+        interp: Interpreter,
+        outCount: Int,
+        slotMap: OutputSlotMap
+    ): Array<ByteBuffer> {
+        return Array(outCount) { i ->
+            val tensor = interp.getOutputTensor(i)
+            val minBytes = when (i) {
+                slotMap.boxesIdx -> slotMap.maxDetections * 4 * Float.SIZE_BYTES
+                slotMap.countIdx -> Float.SIZE_BYTES
+                else -> slotMap.maxDetections * Float.SIZE_BYTES
             }
-            when (inputType) {
-                "UINT8", "INT8" -> inputs[0].writeInt8(ByteArray(elementCount))
-                else -> inputs[0].writeFloat(FloatArray(elementCount))
-            }
-            model.run(inputs, outputs)
-            return InitializedModel(model, inputs, outputs, acceleratorName)
-        } catch (t: Throwable) {
-            inputs.forEach { runCatching { it.close() } }
-            outputs.forEach { runCatching { it.close() } }
-            runCatching { model.close() }
-            throw t
+            val allocBytes = maxOf(tensor.numBytes(), minBytes)
+            ByteBuffer.allocateDirect(allocBytes).order(ByteOrder.nativeOrder())
         }
     }
 
-    private fun allocateReusableBuffers(w: Int, h: Int, type: String) {
-        val pixelCount = w * h
-        val elementCount = pixelCount * 3
-        if (pixelBuffer.size != pixelCount) {
-            pixelBuffer = IntArray(pixelCount)
+    private fun buildOutputMap(buffers: Array<ByteBuffer>): MutableMap<Int, Any> {
+        val map = HashMap<Int, Any>(buffers.size)
+        for (i in buffers.indices) {
+            buffers[i].clear()
+            map[i] = buffers[i]
         }
-        if (type == "UINT8" || type == "INT8") {
-            if (byteInputBuffer.size != elementCount) {
-                byteInputBuffer = ByteArray(elementCount)
-            }
-            floatInputBuffer = FloatArray(0)
-        } else {
-            if (floatInputBuffer.size != elementCount) {
-                floatInputBuffer = FloatArray(elementCount)
-            }
-            byteInputBuffer = ByteArray(0)
+        return map
+    }
+
+    private fun readFloatArray(buffer: ByteBuffer): FloatArray {
+        buffer.flip()
+        val floatCount = buffer.remaining() / Float.SIZE_BYTES
+        if (floatCount <= 0) return FloatArray(0)
+        val out = FloatArray(floatCount)
+        buffer.asFloatBuffer().get(out)
+        return out
+    }
+
+    private fun buildOutputSummary(interp: Interpreter, outCount: Int): String = buildString {
+        for (i in 0 until outCount) {
+            val t = interp.getOutputTensor(i)
+            if (i > 0) append(", ")
+            append("#$i:${t.shape().contentToString()} ${t.dataType().name}")
         }
     }
 
-    private fun fillUnsignedRgbBytes(bitmap: Bitmap, w: Int, h: Int) {
+    private fun fillInputBuffer(bitmap: Bitmap, w: Int, h: Int, outBuffer: ByteBuffer) {
+        if (pixelBuffer.size != w * h) {
+            pixelBuffer = IntArray(w * h)
+        }
         bitmap.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
-        val out = byteInputBuffer
-        var j = 0
-        for (i in pixelBuffer.indices) {
-            val p = pixelBuffer[i]
-            out[j++] = ((p shr 16) and 0xFF).toByte()
-            out[j++] = ((p shr 8) and 0xFF).toByte()
-            out[j++] = (p and 0xFF).toByte()
-        }
-    }
+        outBuffer.clear()
 
-    private fun fillSignedRgbBytes(bitmap: Bitmap, w: Int, h: Int) {
-        bitmap.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
-        val out = byteInputBuffer
-        var j = 0
-        for (i in pixelBuffer.indices) {
-            val p = pixelBuffer[i]
-            out[j++] = (((p shr 16) and 0xFF) - 128).toByte()
-            out[j++] = (((p shr 8) and 0xFF) - 128).toByte()
-            out[j++] = ((p and 0xFF) - 128).toByte()
+        when (inputDataType) {
+            DataType.UINT8 -> {
+                for (i in pixelBuffer.indices) {
+                    val p = pixelBuffer[i]
+                    outBuffer.put(((p shr 16) and 0xFF).toByte())
+                    outBuffer.put(((p shr 8) and 0xFF).toByte())
+                    outBuffer.put((p and 0xFF).toByte())
+                }
+            }
+            DataType.INT8 -> {
+                val useQuant = inputScale > 0f
+                for (i in pixelBuffer.indices) {
+                    val p = pixelBuffer[i]
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    if (useQuant) {
+                        outBuffer.put(((r / inputScale) + inputZeroPoint).toInt().coerceIn(-128, 127).toByte())
+                        outBuffer.put(((g / inputScale) + inputZeroPoint).toInt().coerceIn(-128, 127).toByte())
+                        outBuffer.put(((b / inputScale) + inputZeroPoint).toInt().coerceIn(-128, 127).toByte())
+                    } else {
+                        outBuffer.put((r - 128).toByte())
+                        outBuffer.put((g - 128).toByte())
+                        outBuffer.put((b - 128).toByte())
+                    }
+                }
+            }
+            else -> {
+                for (i in pixelBuffer.indices) {
+                    val p = pixelBuffer[i]
+                    outBuffer.putFloat((((p shr 16) and 0xFF) - 127.5f) / 127.5f)
+                    outBuffer.putFloat((((p shr 8) and 0xFF) - 127.5f) / 127.5f)
+                    outBuffer.putFloat(((p and 0xFF) - 127.5f) / 127.5f)
+                }
+            }
         }
-    }
-
-    private fun fillNormalizedFloats(bitmap: Bitmap, w: Int, h: Int) {
-        bitmap.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
-        val out = floatInputBuffer
-        var j = 0
-        for (i in pixelBuffer.indices) {
-            val p = pixelBuffer[i]
-            out[j++] = (((p shr 16) and 0xFF) - 127.5f) / 127.5f
-            out[j++] = (((p shr 8) and 0xFF) - 127.5f) / 127.5f
-            out[j++] = ((p and 0xFF) - 127.5f) / 127.5f
-        }
+        outBuffer.flip()
     }
 
     private fun releaseInternal() {
-        inputBuffers.forEach { runCatching { it.close() } }
-        outputBuffers.forEach { runCatching { it.close() } }
-        inputBuffers = emptyList()
-        outputBuffers = emptyList()
-        runCatching { compiledModel?.close() }
-        compiledModel = null
-        activePath = null
+        runCatching { interpreter?.close() }
+        interpreter = null
+        modelMappedBuffer = null
+        inputByteBuffer = null
+        outputBuffers = emptyArray()
         pixelBuffer = IntArray(0)
-        byteInputBuffer = ByteArray(0)
-        floatInputBuffer = FloatArray(0)
+        inputSpecSummary = ""
+        outputSpecSummary = ""
+        totalInferences = 0L
+    }
+
+    private fun logWarn(msg: String, t: Throwable? = null) {
+        runCatching { if (t != null) Log.w(TAG, msg, t) else Log.w(TAG, msg) }
+    }
+
+    private fun logError(msg: String, t: Throwable? = null) {
+        runCatching { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) }
+    }
+
+    companion object {
+        fun shouldSwapClassesAndScores(
+            classes: FloatArray,
+            scores: FloatArray,
+            count: Int
+        ): Boolean {
+            if (count <= 0) return false
+            var classesAllUnitRange = true
+            var scoresHasClassIndex = false
+            for (i in 0 until minOf(count, classes.size, scores.size)) {
+                val c = classes[i]
+                val s = scores[i]
+                if (c < -0.01f || c > 1.01f) classesAllUnitRange = false
+                if (s > 1.01f && s <= 200f) scoresHasClassIndex = true
+            }
+            return classesAllUnitRange && scoresHasClassIndex
+        }
     }
 }

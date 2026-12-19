@@ -133,10 +133,22 @@ sealed interface ModelStatus {
         val inputHeight: Int,
         val modelName: String = "",
         val modelVersion: String = "1.0",
-        val inputType: String = "UINT8"
+        val inputType: String = "UINT8",
+        val tensorSummary: String = ""
     ) : ModelStatus
     data class Error(val message: String) : ModelStatus
 }
+
+data class InferenceResult(
+    val detections: List<DetectedObject>,
+    val inferenceTimeMs: Long = 0L,
+    val rawDetectionCount: Int = 0,
+    val topRawScore: Float = 0f,
+    val topRawLabel: String = "",
+    val inputSpec: String = "",
+    val outputSpec: String = "",
+    val errorMessage: String? = null
+)
 
 data class InstalledModelInfo(
     val id: String,

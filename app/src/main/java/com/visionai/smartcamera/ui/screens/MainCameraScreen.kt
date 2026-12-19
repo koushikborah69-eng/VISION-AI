@@ -138,6 +138,11 @@ fun MainCameraScreen(
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
     val analysisFrameSize by viewModel.analysisFrameSize.collectAsStateWithLifecycle()
+    val lastInferenceError by viewModel.lastInferenceError.collectAsStateWithLifecycle()
+    val lastInferenceMs by viewModel.lastInferenceMs.collectAsStateWithLifecycle()
+    val framesAnalyzed by viewModel.framesAnalyzed.collectAsStateWithLifecycle()
+    val topRawScore by viewModel.topRawScore.collectAsStateWithLifecycle()
+    val topRawLabel by viewModel.topRawLabel.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
 
@@ -199,7 +204,6 @@ fun MainCameraScreen(
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }.also { pv ->
                     previewViewRef = pv
-                    viewModel.bindCamera(lifecycleOwner, pv)
                 }
             },
             modifier = Modifier
@@ -238,7 +242,11 @@ fun MainCameraScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ModelStatusBadge(status = modelStatus, fps = measuredFps)
+                ModelStatusBadge(
+                    status = modelStatus,
+                    fps = measuredFps,
+                    objectCount = trackedObjects.size
+                )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (cameraState.isRecording) {
@@ -309,6 +317,51 @@ fun MainCameraScreen(
                 modelStatus = modelStatus,
                 onOpenModelManager = onOpenModels
             )
+
+            lastInferenceError?.let { err ->
+                Surface(
+                    color = AlertCrimson.copy(alpha = 0.25f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, AlertCrimson),
+                    modifier = Modifier.testTag("inference_error_banner")
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            if (modelStatus is com.visionai.smartcamera.domain.model.ModelStatus.Ready && lastInferenceError == null) {
+                val ready = modelStatus as com.visionai.smartcamera.domain.model.ModelStatus.Ready
+                val topText = if (topRawLabel.isNotBlank() && topRawScore > 0f) {
+                    "Top: $topRawLabel ${(topRawScore * 100).toInt()}%"
+                } else {
+                    "No detections yet"
+                }
+                val diagLine = if (!isScanning) {
+                    "Detection paused • ${ready.inputWidth}x${ready.inputHeight} ${ready.inputType}"
+                } else if (framesAnalyzed == 0L) {
+                    "Waiting for camera frames... (rx=${cameraState.analysisFramesReceived})"
+                } else {
+                    "${ready.inputWidth}x${ready.inputHeight} ${ready.inputType} • ${framesAnalyzed}f • ${lastInferenceMs}ms • $topText"
+                }
+                Surface(
+                    color = DeepNavy.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, HologramCyan.copy(alpha = 0.25f)),
+                    modifier = Modifier.testTag("inference_diagnostics_strip")
+                ) {
+                    Text(
+                        text = diagLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HologramCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
 
             cameraState.errorMessage?.let { err ->
                 Surface(
@@ -405,7 +458,7 @@ fun MainCameraScreen(
                     testTag = "mode_ocr"
                 )
                 ModeChip(
-                    label = if (isScanning) "PAUSE AI" else "SCAN AI",
+                    label = if (isScanning) "STOP AI" else "START AI",
                     icon = if (isScanning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                     onClick = { viewModel.toggleScanning() },
                     testTag = "mode_toggle_scan"

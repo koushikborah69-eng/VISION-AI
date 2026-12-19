@@ -133,6 +133,21 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val _analysisFrameSize = MutableStateFlow(0 to 0)
     val analysisFrameSize: StateFlow<Pair<Int, Int>> = _analysisFrameSize.asStateFlow()
 
+    private val _lastInferenceError = MutableStateFlow<String?>(null)
+    val lastInferenceError: StateFlow<String?> = _lastInferenceError.asStateFlow()
+
+    private val _lastInferenceMs = MutableStateFlow(0L)
+    val lastInferenceMs: StateFlow<Long> = _lastInferenceMs.asStateFlow()
+
+    private val _framesAnalyzed = MutableStateFlow(0L)
+    val framesAnalyzed: StateFlow<Long> = _framesAnalyzed.asStateFlow()
+
+    private val _topRawScore = MutableStateFlow(0f)
+    val topRawScore: StateFlow<Float> = _topRawScore.asStateFlow()
+
+    private val _topRawLabel = MutableStateFlow("")
+    val topRawLabel: StateFlow<String> = _topRawLabel.asStateFlow()
+
     private val _ocrResult = MutableStateFlow<OcrScanResult?>(null)
     val ocrResult: StateFlow<OcrScanResult?> = _ocrResult.asStateFlow()
 
@@ -230,13 +245,23 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val settings = appSettings.value
-        val detections = objectDetector.detect(
+        val result = objectDetector.detect(
             bitmap = bitmap,
             confidenceThreshold = settings.confidenceThreshold,
             maxDetections = settings.maxDetections,
             timestampMs = timestampMs
         )
-        val tracks = tracker.update(detections, timestampMs)
+        _lastInferenceMs.value = result.inferenceTimeMs
+        _framesAnalyzed.value = _framesAnalyzed.value + 1L
+        _topRawScore.value = result.topRawScore
+        _topRawLabel.value = result.topRawLabel
+        _lastInferenceError.value = result.errorMessage
+
+        if (result.errorMessage != null) {
+            return
+        }
+
+        val tracks = tracker.update(result.detections, timestampMs)
         _trackedObjects.value = tracks
         _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
             tracks = tracks,
@@ -281,6 +306,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 _modelStatus.value = ModelStatus.Error("Selected model '${active.fileName}' is not a valid TFLite FlatBuffer.")
                 return@launch
             }
+            _lastInferenceError.value = null
+            _framesAnalyzed.value = 0L
             _modelStatus.value = objectDetector.loadModel(
                 modelPath = active.path,
                 preferGpu = useGpu,
@@ -364,6 +391,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _isScanningEnabled.value = enabled
         if (!enabled) {
             _trackedObjects.value = emptyList()
+            _lastInferenceError.value = null
             tracker.reset()
         }
     }

@@ -56,6 +56,9 @@ data class CameraHardwareState(
     val exposureRange: IntRange = 0..0,
     val isRecording: Boolean = false,
     val recordingDurationSec: Long = 0L,
+    val analysisFramesReceived: Long = 0L,
+    val analysisFrameWidth: Int = 0,
+    val analysisFrameHeight: Int = 0,
     val errorMessage: String? = null
 )
 
@@ -74,10 +77,14 @@ class CameraControllerManager(
     private var imageAnalysis: ImageAnalysis? = null
     private var activeRecording: Recording? = null
     private var previewViewRef: PreviewView? = null
+    private var boundLifecycleRef: LifecycleOwner? = null
+    private var boundUseBackCamera: Boolean? = null
 
     private val isProcessingFrame = AtomicBoolean(false)
     @Volatile
     private var lastAnalyzedTimestampMs: Long = 0L
+    @Volatile
+    private var analysisFrameCount: Long = 0L
     @Volatile
     var targetInferenceFps: Int = 6
     @Volatile
@@ -91,7 +98,20 @@ class CameraControllerManager(
         previewView: PreviewView,
         useBackCamera: Boolean
     ) {
+        if (camera != null &&
+            boundLifecycleRef === lifecycleOwner &&
+            previewViewRef === previewView &&
+            boundUseBackCamera == useBackCamera &&
+            _hardwareState.value.isBound
+        ) {
+            Log.d(TAG, "Skipping redundant bindCamera for same lifecycle/preview/lens")
+            return
+        }
+
         previewViewRef = previewView
+        boundLifecycleRef = lifecycleOwner
+        boundUseBackCamera = useBackCamera
+
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -142,23 +162,37 @@ class CameraControllerManager(
                     .build()
                     .apply {
                         setAnalyzer(analysisExecutor) { imageProxy ->
-                            handleImageAnalysisFrame(imageProxy)
+                            handleImageAnalysisFrame(imageProxy, useBackCamera)
                         }
                     }
 
                 provider.unbindAll()
-                val boundCamera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    imgCapture,
-                    vidCapture,
-                    analysis
-                )
+                var videoSupported = true
+                val boundCamera = try {
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        selector,
+                        preview,
+                        imgCapture,
+                        vidCapture,
+                        analysis
+                    )
+                } catch (e: IllegalArgumentException) {
+                    Log.w(TAG, "4-usecase bind failed, retrying without VideoCapture so AI ImageAnalysis stays active", e)
+                    videoSupported = false
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        selector,
+                        preview,
+                        imgCapture,
+                        analysis
+                    )
+                }
 
                 camera = boundCamera
                 imageCapture = imgCapture
-                videoCapture = vidCapture
+                videoCapture = if (videoSupported) vidCapture else null
                 imageAnalysis = analysis
 
                 val camInfo = boundCamera.cameraInfo
@@ -173,14 +207,17 @@ class CameraControllerManager(
                     maxZoomRatio = zoomState?.maxZoomRatio ?: 1f,
                     exposureIndex = camInfo.exposureState.exposureCompensationIndex,
                     exposureRange = expRange.lower..expRange.upper,
-                    errorMessage = null
+                    errorMessage = if (videoSupported) null else "Video recording disabled on this camera to keep live AI analysis active."
                 )
+                Log.i(TAG, "Camera bound successfully: back=$useBackCamera, videoSupported=$videoSupported")
 
                 if (_hardwareState.value.torchEnabled && camInfo.hasFlashUnit()) {
                     boundCamera.cameraControl.enableTorch(true)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Camera bind failed", e)
+                boundLifecycleRef = null
+                boundUseBackCamera = null
                 _hardwareState.value = _hardwareState.value.copy(
                     isBound = false,
                     errorMessage = e.localizedMessage ?: "Unable to initialize camera."
@@ -189,7 +226,7 @@ class CameraControllerManager(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    private fun handleImageAnalysisFrame(imageProxy: ImageProxy) {
+    private fun handleImageAnalysisFrame(imageProxy: ImageProxy, useBackCamera: Boolean) {
         try {
             val now = System.currentTimeMillis()
             val minIntervalMs = (1000L / targetInferenceFps.coerceIn(1, 15))
@@ -204,13 +241,30 @@ class CameraControllerManager(
             try {
                 val rawBitmap = imageProxy.toBitmap()
                 val rotation = imageProxy.imageInfo.rotationDegrees
-                val rotated = rotateBitmapIfNeeded(rawBitmap, rotation, !_hardwareState.value.isBackCamera)
+                val rotated = rotateBitmapIfNeeded(rawBitmap, rotation, !useBackCamera)
+                val count = ++analysisFrameCount
+                if (count == 1L || count % 30L == 0L) {
+                    Log.d(
+                        TAG,
+                        "ImageAnalysis frame #$count: proxy=${imageProxy.width}x${imageProxy.height} " +
+                            "fmt=${imageProxy.format} rot=$rotation -> bitmap=${rotated.width}x${rotated.height} " +
+                            "cfg=${rotated.config}"
+                    )
+                }
+                _hardwareState.value = _hardwareState.value.copy(
+                    analysisFramesReceived = count,
+                    analysisFrameWidth = rotated.width,
+                    analysisFrameHeight = rotated.height
+                )
                 callback(rotated, rotation, now)
             } finally {
                 isProcessingFrame.set(false)
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Frame analysis failure", t)
+            _hardwareState.value = _hardwareState.value.copy(
+                errorMessage = "Frame analysis failed: ${t.localizedMessage ?: t.javaClass.simpleName}"
+            )
         } finally {
             imageProxy.close()
         }
@@ -400,6 +454,9 @@ class CameraControllerManager(
             activeRecording = null
             cameraProvider?.unbindAll()
         }
+        camera = null
+        boundLifecycleRef = null
+        boundUseBackCamera = null
         _hardwareState.value = _hardwareState.value.copy(isBound = false, isRecording = false)
     }
 

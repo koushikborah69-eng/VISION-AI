@@ -133,4 +133,55 @@ class BundledModelAndMappingTest {
         assertEquals(1080f, clamped.right, 0.01f)
         assertEquals(2400f, clamped.bottom, 0.01f)
     }
+
+    @Test
+    fun `shouldSwapClassesAndScores detects reversed class and score tensors`() {
+        val normalClasses = floatArrayOf(0f, 2f, 76f)
+        val normalScores = floatArrayOf(0.85f, 0.72f, 0.51f)
+        assertFalse(com.visionai.smartcamera.data.model.LiteRtObjectDetector.shouldSwapClassesAndScores(normalClasses, normalScores, 3))
+
+        val swappedClasses = floatArrayOf(0.85f, 0.72f, 0.51f)
+        val swappedScores = floatArrayOf(0f, 2f, 76f)
+        assertTrue(com.visionai.smartcamera.data.model.LiteRtObjectDetector.shouldSwapClassesAndScores(swappedClasses, swappedScores, 3))
+    }
+
+    @Test
+    fun `post processor decodes 25-slot EfficientDet padded output accurately`() {
+        val maxSlots = 25
+        val boxes = FloatArray(maxSlots * 4)
+        val classes = FloatArray(maxSlots)
+        val scores = FloatArray(maxSlots)
+
+        // Slot 0: person at center (ymin=0.1, xmin=0.2, ymax=0.9, xmax=0.8)
+        boxes[0] = 0.1f; boxes[1] = 0.2f; boxes[2] = 0.9f; boxes[3] = 0.8f
+        classes[0] = 0f; scores[0] = 0.88f
+
+        // Slot 1: car on left
+        boxes[4] = 0.3f; boxes[5] = 0.05f; boxes[6] = 0.7f; boxes[7] = 0.45f
+        classes[1] = 2f; scores[1] = 0.64f
+
+        // Slot 2: below threshold
+        boxes[8] = 0.1f; boxes[9] = 0.1f; boxes[10] = 0.3f; boxes[11] = 0.3f
+        classes[2] = 61f; scores[2] = 0.25f
+
+        val result = DetectionPostProcessor.parseSsdOutputs(
+            boxesFlat = boxes,
+            classesFlat = classes,
+            scoresFlat = scores,
+            detectionCount = maxSlots,
+            confidenceThreshold = 0.45f,
+            maxDetections = 12,
+            timestampMs = 5000L,
+            labels = CocoLabels.EFFICIENTDET_COCO_90_LABELS
+        )
+
+        assertEquals(2, result.size)
+        assertEquals("person", result[0].label)
+        assertEquals(0.88f, result[0].confidence, 0.001f)
+        assertEquals(0.2f, result[0].boundingBox.left, 0.001f)
+        assertEquals(0.1f, result[0].boundingBox.top, 0.001f)
+        assertEquals(0.8f, result[0].boundingBox.right, 0.001f)
+        assertEquals(0.9f, result[0].boundingBox.bottom, 0.001f)
+        assertEquals("car", result[1].label)
+    }
 }
