@@ -60,12 +60,63 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Restore existing debug keystore if needed
+      - name: Restore or generate debug keystore
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          set -euo pipefail
+          KEYSTORE_PATH="$PWD/debug.keystore"
+
+          if ! command -v keytool >/dev/null 2>&1; then
+            echo "Error: keytool not found on PATH. Ensure Java 17 is configured." >&2
+            exit 1
           fi
+
+          if [ -s "$KEYSTORE_PATH" ]; then
+            echo "Using existing debug.keystore at $KEYSTORE_PATH"
+          elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Restoring debug.keystore from GitHub secret DEBUG_KEYSTORE_BASE64..."
+            if ! printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"; then
+              rm -f "$KEYSTORE_PATH"
+              echo "Error: Failed to decode DEBUG_KEYSTORE_BASE64 secret into $KEYSTORE_PATH" >&2
+              exit 1
+            fi
+          elif [ -s "$PWD/debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64..."
+            if ! tr -d '[:space:]' < "$PWD/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"; then
+              rm -f "$KEYSTORE_PATH"
+              echo "Error: Failed to decode debug.keystore.base64 into $KEYSTORE_PATH" >&2
+              exit 1
+            fi
+          else
+            echo "Generating new debug.keystore at $KEYSTORE_PATH using keytool..."
+            if ! keytool -genkeypair \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"; then
+              rm -f "$KEYSTORE_PATH"
+              echo "Error: Failed to generate debug.keystore using keytool." >&2
+              exit 1
+            fi
+          fi
+
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "Error: Keystore file $KEYSTORE_PATH is missing or empty." >&2
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -alias androiddebugkey -storepass android -keypass android >/dev/null; then
+            echo "Error: Keystore at $KEYSTORE_PATH failed validation (invalid keystore, password, or missing alias 'androiddebugkey')." >&2
+            exit 1
+          fi
+
+          echo "Verified valid debug keystore at $KEYSTORE_PATH"
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
