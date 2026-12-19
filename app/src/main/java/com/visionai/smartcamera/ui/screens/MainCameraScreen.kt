@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
@@ -95,6 +96,7 @@ fun MainCameraScreen(
     onOpenDashcam: () -> Unit,
     onOpenOcr: () -> Unit,
     onOpenGallery: () -> Unit,
+    onOpenMemory: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -162,6 +164,7 @@ fun MainCameraScreen(
             when (cmd) {
                 NavigationCommand.OpenDashcam -> onOpenDashcam()
                 NavigationCommand.OpenOcr -> onOpenOcr()
+                NavigationCommand.OpenMemory -> onOpenMemory()
                 NavigationCommand.OpenCamera -> Unit
             }
         }
@@ -182,6 +185,7 @@ fun MainCameraScreen(
     }
 
     DisposableEffect(lifecycleOwner, previewViewRef) {
+        viewModel.setActiveSourceMode("CAMERA")
         val pv = previewViewRef
         if (pv != null) {
             viewModel.bindCamera(lifecycleOwner, pv)
@@ -245,7 +249,8 @@ fun MainCameraScreen(
                 ModelStatusBadge(
                     status = modelStatus,
                     fps = measuredFps,
-                    objectCount = trackedObjects.size
+                    objectCount = trackedObjects.size,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +302,17 @@ fun MainCameraScreen(
                             imageVector = Icons.Filled.Mic,
                             contentDescription = "Hindi voice command",
                             tint = if (voiceState.isListening) AlertCrimson else HologramCyan
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenMemory,
+                        modifier = Modifier.testTag("memory_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = "Visual memory and history",
+                            tint = HologramCyan
                         )
                     }
 

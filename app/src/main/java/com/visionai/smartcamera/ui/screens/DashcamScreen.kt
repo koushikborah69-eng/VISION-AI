@@ -84,11 +84,13 @@ fun DashcamScreen(
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
     DisposableEffect(lifecycleOwner, previewViewRef) {
+        viewModel.setActiveSourceMode("DASHCAM")
         val pv = previewViewRef
         if (pv != null) {
             viewModel.bindCamera(lifecycleOwner, pv, useBackCamera = true)
         }
         onDispose {
+            viewModel.setActiveSourceMode("CAMERA")
             viewModel.unbindCamera()
         }
     }

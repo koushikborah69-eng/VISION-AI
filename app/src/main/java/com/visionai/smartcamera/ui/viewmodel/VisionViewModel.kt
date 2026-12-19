@@ -16,6 +16,13 @@ import com.visionai.smartcamera.data.ai.CloudAiRepository
 import com.visionai.smartcamera.data.ai.CloudAiResult
 import com.visionai.smartcamera.data.ai.DisabledCloudAiRepository
 import com.visionai.smartcamera.data.media.MediaStoreRepository
+import com.visionai.smartcamera.data.memory.BackupImportSummary
+import com.visionai.smartcamera.data.memory.MemoryImageStorage
+import com.visionai.smartcamera.data.memory.MemorySettings
+import com.visionai.smartcamera.data.memory.StorageUsageInfo
+import com.visionai.smartcamera.data.memory.VisionMemoryDatabase
+import com.visionai.smartcamera.data.memory.VisualMemoryRecord
+import com.visionai.smartcamera.data.memory.VisualMemoryRepository
 import com.visionai.smartcamera.data.model.LiteRtObjectDetector
 import com.visionai.smartcamera.data.model.ModelRepository
 import com.visionai.smartcamera.data.ocr.MlKitOcrEngine
@@ -24,6 +31,9 @@ import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
 import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
 import com.visionai.smartcamera.domain.logic.DashcamKinematicsEngine
+import com.visionai.smartcamera.domain.logic.MemoryEventRecorder
+import com.visionai.smartcamera.domain.logic.MemoryQueryEngine
+import com.visionai.smartcamera.domain.logic.MemoryQueryResult
 import com.visionai.smartcamera.domain.logic.ObjectTracker
 import com.visionai.smartcamera.domain.logic.SceneUnderstandingEngine
 import com.visionai.smartcamera.domain.logic.VoiceCommand
@@ -42,6 +52,7 @@ import com.visionai.smartcamera.domain.model.SceneEnvironment
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
 import com.visionai.smartcamera.domain.model.VoiceSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,8 +62,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "VisionViewModel"
@@ -61,6 +77,7 @@ sealed interface NavigationCommand {
     data object OpenCamera : NavigationCommand
     data object OpenDashcam : NavigationCommand
     data object OpenOcr : NavigationCommand
+    data object OpenMemory : NavigationCommand
 }
 
 class VisionViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,6 +96,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val deduplicator = AnnouncementDeduplicator()
     private val dashcamEngine = DashcamKinematicsEngine()
 
+    private val memoryDb = VisionMemoryDatabase.getInstance(appContext)
+    private val memoryImageStorage = MemoryImageStorage(appContext)
+    val memoryRepository = VisualMemoryRepository(appContext, memoryDb.visualMemoryDao(), memoryImageStorage)
+    private val memoryEventRecorder = MemoryEventRecorder()
+    private val sessionId: String = "sess_${UUID.randomUUID().toString().take(8)}"
+    private val sessionLabel: String = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
+    @Volatile
+    private var activeSourceMode: String = "CAMERA"
+
     val appSettings: StateFlow<AppSettings> = settingsRepository.appSettings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
@@ -90,6 +116,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     val calibrationConfig: StateFlow<CameraCalibrationConfig> = settingsRepository.calibrationConfig
         .stateIn(viewModelScope, SharingStarted.Eagerly, CameraCalibrationConfig())
+
+    val memorySettings: StateFlow<MemorySettings> = settingsRepository.memorySettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, MemorySettings())
+
+    val memoryRecords: StateFlow<List<VisualMemoryRecord>> = memoryRepository.allRecordsNewest
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val cameraState: StateFlow<CameraHardwareState> = cameraManager.hardwareState
     val voiceState: StateFlow<VoiceAssistantState> = voiceAssistant.state
@@ -169,6 +201,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val _statusToast = MutableStateFlow<String?>(null)
     val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
 
+    private val _memoryQueryResult = MutableStateFlow<MemoryQueryResult?>(null)
+    val memoryQueryResult: StateFlow<MemoryQueryResult?> = _memoryQueryResult.asStateFlow()
+
+    private val _storageUsage = MutableStateFlow(StorageUsageInfo())
+    val storageUsage: StateFlow<StorageUsageInfo> = _storageUsage.asStateFlow()
+
+    private val _memoryBusy = MutableStateFlow(false)
+    val memoryBusy: StateFlow<Boolean> = _memoryBusy.asStateFlow()
+
     private val _navCommands = MutableSharedFlow<NavigationCommand>(extraBufferCapacity = 4)
     val navCommands: SharedFlow<NavigationCommand> = _navCommands.asSharedFlow()
 
@@ -193,6 +234,18 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
         refreshGallery()
         setupCameraFrameCallback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val ms = settingsRepository.memorySettings.first()
+            if (ms.autoCleanupEnabled) {
+                val removed = runCatching {
+                    memoryRepository.runCleanupOlderThanDays(ms.autoCleanupDays)
+                }.getOrDefault(0)
+                if (removed > 0) {
+                    Log.i(TAG, "Auto-cleanup removed $removed visual memory record(s)")
+                }
+            }
+            refreshStorageUsageInternal()
+        }
     }
 
     private fun setupCameraFrameCallback() {
@@ -287,6 +340,38 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             if (freshTracks.isNotEmpty()) {
                 val sentence = VoiceCommandParser.buildHindiSceneAnnouncement(freshTracks, isModelActive = true)
                 voiceAssistant.speak(sentence, vSettings.speechRate, vSettings.preferHindiLanguage)
+            }
+        }
+
+        if (memorySettings.value.saveMemoryEnabled && tracks.isNotEmpty()) {
+            val pendingEvents = memoryEventRecorder.evaluate(
+                tracks = tracks,
+                timestampMs = timestampMs,
+                confidenceThreshold = settings.confidenceThreshold
+            )
+            if (pendingEvents.isNotEmpty()) {
+                val snapshotCopy = runCatching {
+                    if (!bitmap.isRecycled) bitmap.copy(Bitmap.Config.ARGB_8888, false) else null
+                }.getOrNull()
+                val sourceModeSnapshot = activeSourceMode
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        memoryRepository.recordDetectionEvents(
+                            events = pendingEvents,
+                            sessionId = sessionId,
+                            sessionLabel = sessionLabel,
+                            sourceMode = sourceModeSnapshot,
+                            snapshotBitmap = snapshotCopy
+                        )
+                        refreshStorageUsageInternal()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Failed persisting visual memory events", t)
+                    } finally {
+                        if (snapshotCopy != null && !snapshotCopy.isRecycled) {
+                            snapshotCopy.recycle()
+                        }
+                    }
+                }
             }
         }
     }
@@ -511,7 +596,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         onSwitchCameraRequested: () -> Unit
     ) {
         voiceAssistant.startListening(voiceSettings.value.preferHindiLanguage) { spoken ->
-            handleParsedVoiceCommand(VoiceCommandParser.parse(spoken), onSwitchCameraRequested)
+            if (MemoryQueryEngine.isMemoryVoiceQuery(spoken)) {
+                _navCommands.tryEmit(NavigationCommand.OpenMemory)
+                askMemoryQuestion(spoken, speakAnswer = true)
+            } else {
+                handleParsedVoiceCommand(VoiceCommandParser.parse(spoken), onSwitchCameraRequested)
+            }
         }
     }
 
@@ -650,6 +740,140 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateCalibration(config: CameraCalibrationConfig) {
         viewModelScope.launch { settingsRepository.updateCalibration(config) }
+    }
+
+    fun setActiveSourceMode(mode: String) {
+        activeSourceMode = mode
+    }
+
+    fun askMemoryQuestion(query: String, speakAnswer: Boolean = true) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _memoryQueryResult.value = null
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = memoryRepository.getAllSnapshot()
+            val result = MemoryQueryEngine.execute(trimmed, snapshot)
+            _memoryQueryResult.value = result
+            if (speakAnswer && voiceSettings.value.ttsEnabled) {
+                voiceAssistant.speak(
+                    result.answerText,
+                    voiceSettings.value.speechRate,
+                    voiceSettings.value.preferHindiLanguage
+                )
+            }
+        }
+    }
+
+    fun clearMemoryQuery() {
+        _memoryQueryResult.value = null
+    }
+
+    fun startMemoryVoiceQuery() {
+        voiceAssistant.startListening(voiceSettings.value.preferHindiLanguage) { spoken ->
+            askMemoryQuestion(spoken, speakAnswer = true)
+        }
+    }
+
+    fun speakMemoryText(text: String) {
+        if (text.isBlank()) return
+        voiceAssistant.speak(text, voiceSettings.value.speechRate, voiceSettings.value.preferHindiLanguage)
+    }
+
+    fun deleteMemoryRecord(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryRepository.deleteRecord(id)
+            refreshActiveQueryIfPresent()
+            refreshStorageUsageInternal()
+            _statusToast.value = "Deleted memory record."
+        }
+    }
+
+    fun deleteMemoryRecords(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryRepository.deleteRecords(ids)
+            refreshActiveQueryIfPresent()
+            refreshStorageUsageInternal()
+            _statusToast.value = "Deleted ${ids.size} memory record(s)."
+        }
+    }
+
+    fun runMemoryCleanupNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _memoryBusy.value = true
+            try {
+                val days = memorySettings.value.autoCleanupDays
+                val deleted = memoryRepository.runCleanupOlderThanDays(days)
+                refreshActiveQueryIfPresent()
+                refreshStorageUsageInternal()
+                _statusToast.value = if (deleted > 0) {
+                    "Cleaned up $deleted record(s) older than $days days."
+                } else {
+                    "No records older than $days days to remove."
+                }
+            } finally {
+                _memoryBusy.value = false
+            }
+        }
+    }
+
+    fun exportMemoryBackup(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _memoryBusy.value = true
+            try {
+                memoryRepository.exportBackupToUri(uri)
+                    .onSuccess { count ->
+                        _statusToast.value = "Backup exported ($count records)."
+                    }
+                    .onFailure { err ->
+                        _statusToast.value = err.localizedMessage ?: "Failed to export backup."
+                    }
+            } finally {
+                _memoryBusy.value = false
+            }
+        }
+    }
+
+    fun importMemoryBackup(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _memoryBusy.value = true
+            try {
+                memoryRepository.importBackupFromUri(uri)
+                    .onSuccess { summary: BackupImportSummary ->
+                        refreshActiveQueryIfPresent()
+                        refreshStorageUsageInternal()
+                        _statusToast.value = "Restored ${summary.importedCount} record(s), " +
+                            "${summary.restoredImages} image(s) (${summary.skippedDuplicates} duplicates skipped)."
+                    }
+                    .onFailure { err ->
+                        _statusToast.value = err.localizedMessage ?: "Failed to import backup."
+                    }
+            } finally {
+                _memoryBusy.value = false
+            }
+        }
+    }
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshStorageUsageInternal()
+        }
+    }
+
+    private suspend fun refreshStorageUsageInternal() {
+        _storageUsage.value = memoryRepository.getStorageUsage()
+    }
+
+    private suspend fun refreshActiveQueryIfPresent() {
+        val current = _memoryQueryResult.value ?: return
+        val snapshot = memoryRepository.getAllSnapshot()
+        _memoryQueryResult.value = MemoryQueryEngine.execute(current.query.rawQuery, snapshot)
+    }
+
+    fun updateMemorySettings(transform: (MemorySettings) -> MemorySettings) {
+        viewModelScope.launch { settingsRepository.updateMemorySettings(transform) }
     }
 
     fun clearToast() {

@@ -15,6 +15,7 @@ import com.visionai.smartcamera.ui.screens.ModelManagementScreen
 import com.visionai.smartcamera.ui.screens.OcrScannerScreen
 import com.visionai.smartcamera.ui.screens.PrivacySettingsScreen
 import com.visionai.smartcamera.ui.screens.SplashScreen
+import com.visionai.smartcamera.ui.screens.VisualMemoryScreen
 import com.visionai.smartcamera.ui.screens.VoiceSettingsScreen
 import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
 
@@ -45,6 +46,7 @@ fun VisionNavGraph(
                 onOpenDashcam = { navController.navigate(VisionRoute.Dashcam) },
                 onOpenOcr = { navController.navigate(VisionRoute.OcrScanner) },
                 onOpenGallery = { navController.navigate(VisionRoute.Gallery) },
+                onOpenMemory = { navController.navigate(VisionRoute.VisualMemory) },
                 onOpenModels = { navController.navigate(VisionRoute.ModelManagement) },
                 onOpenSettings = { navController.navigate(VisionRoute.AppSettings) }
             )
@@ -54,7 +56,15 @@ fun VisionNavGraph(
             DetectionDashboardScreen(
                 viewModel = visionViewModel,
                 onBack = { navController.popBackStack() },
-                onOpenModels = { navController.navigate(VisionRoute.ModelManagement) }
+                onOpenModels = { navController.navigate(VisionRoute.ModelManagement) },
+                onOpenMemory = { navController.navigate(VisionRoute.VisualMemory) }
+            )
+        }
+
+        composable<VisionRoute.VisualMemory> {
+            VisualMemoryScreen(
+                viewModel = visionViewModel,
+                onBack = { navController.popBackStack() }
             )
         }
 

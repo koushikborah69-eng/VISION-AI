@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -69,7 +71,8 @@ import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
 fun DetectionDashboardScreen(
     viewModel: VisionViewModel,
     onBack: () -> Unit,
-    onOpenModels: () -> Unit
+    onOpenModels: () -> Unit,
+    onOpenMemory: () -> Unit
 ) {
     val scene by viewModel.sceneAnalysis.collectAsStateWithLifecycle()
     val tracks by viewModel.trackedObjects.collectAsStateWithLifecycle()
@@ -84,7 +87,19 @@ fun DetectionDashboardScreen(
             VisionTopBar(
                 title = "AI Detection Dashboard",
                 subtitle = scene.environment.displayLabel,
-                onBack = onBack
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = onOpenMemory,
+                        modifier = Modifier.testTag("dashboard_memory_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = "Open visual memory",
+                            tint = HologramCyan
+                        )
+                    }
+                }
             )
         }
     ) { innerPadding ->

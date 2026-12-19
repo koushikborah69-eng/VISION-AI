@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.visionai.smartcamera.data.memory.MemorySettings
 import com.visionai.smartcamera.domain.model.AppSettings
 import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.PrivacySettings
@@ -46,6 +47,10 @@ class SettingsRepository(private val context: Context) {
         val CAL_EGO_SPEED = floatPreferencesKey("cal_ego_speed")
 
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
+
+        val SAVE_MEMORY_ENABLED = booleanPreferencesKey("save_memory_enabled")
+        val AUTO_CLEANUP_ENABLED = booleanPreferencesKey("auto_cleanup_enabled")
+        val AUTO_CLEANUP_DAYS = intPreferencesKey("auto_cleanup_days")
     }
 
     val appSettings: Flow<AppSettings> = context.visionDataStore.data.map { prefs ->
@@ -90,6 +95,14 @@ class SettingsRepository(private val context: Context) {
 
     val activeModelId: Flow<String?> = context.visionDataStore.data.map { prefs ->
         prefs[Keys.ACTIVE_MODEL_ID]
+    }
+
+    val memorySettings: Flow<MemorySettings> = context.visionDataStore.data.map { prefs ->
+        MemorySettings(
+            saveMemoryEnabled = prefs[Keys.SAVE_MEMORY_ENABLED] ?: true,
+            autoCleanupEnabled = prefs[Keys.AUTO_CLEANUP_ENABLED] ?: false,
+            autoCleanupDays = prefs[Keys.AUTO_CLEANUP_DAYS] ?: 30
+        )
     }
 
     suspend fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
@@ -164,6 +177,20 @@ class SettingsRepository(private val context: Context) {
             } else {
                 prefs[Keys.ACTIVE_MODEL_ID] = modelId
             }
+        }
+    }
+
+    suspend fun updateMemorySettings(transform: (MemorySettings) -> MemorySettings) {
+        context.visionDataStore.edit { prefs ->
+            val current = MemorySettings(
+                saveMemoryEnabled = prefs[Keys.SAVE_MEMORY_ENABLED] ?: true,
+                autoCleanupEnabled = prefs[Keys.AUTO_CLEANUP_ENABLED] ?: false,
+                autoCleanupDays = prefs[Keys.AUTO_CLEANUP_DAYS] ?: 30
+            )
+            val next = transform(current)
+            prefs[Keys.SAVE_MEMORY_ENABLED] = next.saveMemoryEnabled
+            prefs[Keys.AUTO_CLEANUP_ENABLED] = next.autoCleanupEnabled
+            prefs[Keys.AUTO_CLEANUP_DAYS] = next.autoCleanupDays.coerceIn(7, 365)
         }
     }
 }
