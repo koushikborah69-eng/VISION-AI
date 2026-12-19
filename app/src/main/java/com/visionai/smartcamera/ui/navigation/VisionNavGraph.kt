@@ -27,7 +27,7 @@ fun VisionNavGraph(
 
     NavHost(
         navController = navController,
-        startDestination = VisionRoute.Splash
+        startDestination = VisionRoute.MainCamera
     ) {
         composable<VisionRoute.Splash> {
             SplashScreen(

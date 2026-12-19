@@ -16,18 +16,35 @@ sealed interface VoiceCommand {
     data object SwitchCamera : VoiceCommand
     data object ToggleFlash : VoiceCommand
     data object OpenOcrScanner : VoiceCommand
+    data object OpenMemory : VoiceCommand
+    data object SystemStatus : VoiceCommand
+    data object ReportNearestSpeed : VoiceCommand
+    data object ToggleHudPanels : VoiceCommand
+    data object ToggleScanningAnimation : VoiceCommand
+    data object ToggleOrangeHighlight : VoiceCommand
     data class Unrecognized(val rawText: String) : VoiceCommand
 }
 
 object VoiceCommandParser {
 
     fun parse(spokenText: String): VoiceCommand {
-        val text = spokenText.trim().lowercase()
+        val raw = spokenText.trim().lowercase()
+        val text = raw
+            .removePrefix("jarvis ")
+            .removePrefix("jarvis,")
+            .removePrefix("जार्विस ")
+            .trim()
         if (text.isEmpty()) return VoiceCommand.Unrecognized(spokenText)
 
         return when {
             "dashcam" in text || "gaadi mode" in text -> VoiceCommand.EnableDashcamMode
             "ocr" in text || "text padho" in text || "scan text" in text -> VoiceCommand.OpenOcrScanner
+            "memory kholo" in text || "open memory" in text || "history kholo" in text -> VoiceCommand.OpenMemory
+            "system status" in text || "diagnostics" in text || "battery" in text || "gps status" in text || "status batao" in text -> VoiceCommand.SystemStatus
+            "speed batao" in text || "raftaar" in text || "kitni speed" in text || "distance" in text || "doori" in text -> VoiceCommand.ReportNearestSpeed
+            "hud panel" in text || "panels" in text || "side panel" in text -> VoiceCommand.ToggleHudPanels
+            "animation" in text || "radar" in text || "arc reactor" in text -> VoiceCommand.ToggleScanningAnimation
+            "orange" in text || "highlight" in text || "mark 85" in text -> VoiceCommand.ToggleOrangeHighlight
             ("video" in text || "recording" in text) &&
                 ("band" in text || "roko" in text || "stop" in text) -> VoiceCommand.StopVideoRecording
             "video" in text || "recording shuru" in text || "record" in text -> VoiceCommand.StartVideoRecording

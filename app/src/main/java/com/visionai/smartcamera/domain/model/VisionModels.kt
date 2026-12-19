@@ -91,6 +91,15 @@ enum class SpeedReliability(val badgeLabel: String) {
     UNAVAILABLE("N/A")
 }
 
+enum class MotionDirection(val shortLabel: String) {
+    APPROACHING("APPROACHING"),
+    DEPARTING("DEPARTING"),
+    MOVING_LEFT("LEFT"),
+    MOVING_RIGHT("RIGHT"),
+    STATIONARY("STATIONARY"),
+    UNKNOWN("UNKNOWN")
+}
+
 data class VehicleTelemetry(
     val trackId: Int,
     val label: String,
@@ -104,8 +113,53 @@ data class VehicleTelemetry(
     val speedStatusNote: String,
     val speedReliability: SpeedReliability = if (isSpeedAvailable) SpeedReliability.CALIBRATED_ESTIMATE else SpeedReliability.UNCALIBRATED,
     val isStationary: Boolean = false,
-    val distanceMethod: String = "unavailable"
-)
+    val distanceMethod: String = "unavailable",
+    val motionDirection: MotionDirection = MotionDirection.UNKNOWN
+) {
+    fun reliabilityLabel(): String = when (speedReliability) {
+        SpeedReliability.CALIBRATED_ESTIMATE -> when {
+            confidence >= 0.72f -> "HIGH"
+            confidence >= 0.48f -> "MEDIUM"
+            else -> "LOW"
+        }
+        SpeedReliability.ACQUIRING -> "ACQUIRING"
+        SpeedReliability.UNCALIBRATED -> "UNCALIBRATED"
+        SpeedReliability.UNAVAILABLE -> "UNAVAILABLE"
+    }
+}
+
+object DetectionLabelHelper {
+    const val UNKNOWN_LABEL = "UNKNOWN OBJECT"
+
+    /**
+     * Returns "UNKNOWN OBJECT" when identification confidence is too low or the raw label
+     * is unrecognized/blank, preventing overconfident false identifications on the HUD.
+     */
+    fun displayName(
+        rawLabel: String,
+        category: ObjectCategory,
+        confidence: Float,
+        minCertainty: Float = 0.42f
+    ): String {
+        val cleaned = rawLabel.trim()
+        if (cleaned.isEmpty() || cleaned.equals("unknown", true) || cleaned == "???") {
+            return UNKNOWN_LABEL
+        }
+        if (confidence < minCertainty || (category == ObjectCategory.OTHER && confidence < 0.52f)) {
+            return UNKNOWN_LABEL
+        }
+        return if (category == ObjectCategory.TRAFFIC_SIGN) {
+            when (cleaned.lowercase()) {
+                "traffic light" -> "LIGHT"
+                "stop sign" -> "STOP SIGN"
+                "fire hydrant" -> "HYDRANT"
+                else -> "SIGN"
+            }
+        } else {
+            cleaned.uppercase()
+        }
+    }
+}
 
 data class CameraCalibrationConfig(
     val isCalibrated: Boolean = false,
@@ -226,7 +280,13 @@ data class AppSettings(
     val laneGuidesEnabled: Boolean = true,
     val thermalAutoThrottle: Boolean = true,
     val longRangeRoiEnabled: Boolean = false,
-    val performancePreset: PerformancePreset = PerformancePreset.BALANCED
+    val performancePreset: PerformancePreset = PerformancePreset.BALANCED,
+    val hudOrangeHighlights: Boolean = true,
+    val scanningAnimationEnabled: Boolean = true,
+    val showFpsDisplay: Boolean = true,
+    val objectTrackingEnabled: Boolean = true,
+    val detectionSensitivity: Float = 0.50f,
+    val showTelemetryPanels: Boolean = true
 )
 
 data class VoiceSettings(

@@ -34,6 +34,12 @@ class SettingsRepository(private val context: Context) {
         val THERMAL_THROTTLE = booleanPreferencesKey("thermal_throttle")
         val LONG_RANGE_ROI = booleanPreferencesKey("long_range_roi")
         val PERF_PRESET = stringPreferencesKey("perf_preset")
+        val HUD_ORANGE_HIGHLIGHTS = booleanPreferencesKey("hud_orange_highlights")
+        val SCANNING_ANIMATION = booleanPreferencesKey("scanning_animation")
+        val SHOW_FPS_DISPLAY = booleanPreferencesKey("show_fps_display")
+        val OBJECT_TRACKING_ENABLED = booleanPreferencesKey("object_tracking_enabled")
+        val DETECTION_SENSITIVITY = floatPreferencesKey("detection_sensitivity")
+        val SHOW_TELEMETRY_PANELS = booleanPreferencesKey("show_telemetry_panels")
 
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val AUTO_ANNOUNCE = booleanPreferencesKey("auto_announce")
@@ -84,7 +90,13 @@ class SettingsRepository(private val context: Context) {
             laneGuidesEnabled = prefs[Keys.LANE_GUIDES] ?: true,
             thermalAutoThrottle = prefs[Keys.THERMAL_THROTTLE] ?: true,
             longRangeRoiEnabled = prefs[Keys.LONG_RANGE_ROI] ?: false,
-            performancePreset = preset
+            performancePreset = preset,
+            hudOrangeHighlights = prefs[Keys.HUD_ORANGE_HIGHLIGHTS] ?: true,
+            scanningAnimationEnabled = prefs[Keys.SCANNING_ANIMATION] ?: true,
+            showFpsDisplay = prefs[Keys.SHOW_FPS_DISPLAY] ?: true,
+            objectTrackingEnabled = prefs[Keys.OBJECT_TRACKING_ENABLED] ?: true,
+            detectionSensitivity = prefs[Keys.DETECTION_SENSITIVITY] ?: 0.50f,
+            showTelemetryPanels = prefs[Keys.SHOW_TELEMETRY_PANELS] ?: true
         )
     }
 
@@ -164,6 +176,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.THERMAL_THROTTLE] = next.thermalAutoThrottle
             prefs[Keys.LONG_RANGE_ROI] = next.longRangeRoiEnabled
             prefs[Keys.PERF_PRESET] = next.performancePreset.name
+            prefs[Keys.HUD_ORANGE_HIGHLIGHTS] = next.hudOrangeHighlights
+            prefs[Keys.SCANNING_ANIMATION] = next.scanningAnimationEnabled
+            prefs[Keys.SHOW_FPS_DISPLAY] = next.showFpsDisplay
+            prefs[Keys.OBJECT_TRACKING_ENABLED] = next.objectTrackingEnabled
+            prefs[Keys.DETECTION_SENSITIVITY] = next.detectionSensitivity.coerceIn(0.1f, 1.0f)
+            prefs[Keys.SHOW_TELEMETRY_PANELS] = next.showTelemetryPanels
         }
     }
 

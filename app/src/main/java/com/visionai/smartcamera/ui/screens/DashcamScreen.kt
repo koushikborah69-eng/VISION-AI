@@ -152,7 +152,10 @@ fun DashcamScreen(
                     isCalibrated = calibration.isCalibrated,
                     showLaneGuides = appSettings.laneGuidesEnabled,
                     hoodMaskRatio = calibration.hoodMaskRatio,
-                    showCalibrationGuides = showCalibrationDialog
+                    showCalibrationGuides = showCalibrationDialog,
+                    hudOrangeHighlights = appSettings.hudOrangeHighlights,
+                    showScanningAnimation = appSettings.scanningAnimationEnabled,
+                    isModelReady = modelStatus is com.visionai.smartcamera.domain.model.ModelStatus.Ready
                 )
 
                 if (hazards.isNotEmpty()) {

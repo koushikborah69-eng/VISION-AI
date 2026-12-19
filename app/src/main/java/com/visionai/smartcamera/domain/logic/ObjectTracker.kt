@@ -20,7 +20,8 @@ class ObjectTracker(
     private val smoothingAlpha: Float = 0.65f,
     private val maxCenterDistanceNorm: Float = 0.14f,
     private val maxCoastFrames: Int = 0,
-    private val minHitsToCoast: Int = 2
+    private val minHitsToCoast: Int = 2,
+    private val maxCoastAgeMs: Long = 850L
 ) {
     private var nextTrackId = 1
     private val activeTracks = mutableMapOf<Int, TrackedObject>()
@@ -136,8 +137,13 @@ class ObjectTracker(
             if (nextMissed > maxMissedFrames) {
                 activeTracks.remove(missedId)
             } else {
-                val dtSec = ((timestampMs - track.lastSeenMs).coerceAtLeast(0L)) / 1000f
-                val predicted = if (maxCoastFrames > 0 && track.consecutiveHits >= minHitsToCoast && nextMissed <= maxCoastFrames) {
+                val ageMs = (timestampMs - track.lastSeenMs).coerceAtLeast(0L)
+                val dtSec = ageMs / 1000f
+                val canCoast = maxCoastFrames > 0 &&
+                    track.consecutiveHits >= minHitsToCoast &&
+                    nextMissed <= maxCoastFrames &&
+                    ageMs <= maxCoastAgeMs
+                val predicted = if (canCoast) {
                     predictBoxUnclamped(track, dtSec)
                 } else {
                     null
@@ -161,6 +167,9 @@ class ObjectTracker(
                     updatedTracks += coasted
                 } else if (predicted != null && !insideViewport) {
                     // Object genuinely left the scene
+                    activeTracks.remove(missedId)
+                } else if (ageMs > maxCoastAgeMs && maxCoastFrames > 0) {
+                    // Drop stale tracks cleanly after wall-clock expiry even at low FPS
                     activeTracks.remove(missedId)
                 } else {
                     activeTracks[missedId] = track.copy(missedFrames = nextMissed, isCoasted = false)

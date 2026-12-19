@@ -1,5 +1,6 @@
 package com.visionai.smartcamera.ui.screens
 
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,13 +42,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,6 +63,7 @@ import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
 import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
+import kotlinx.coroutines.launch
 
 @Composable
 fun OcrScannerScreen(
@@ -68,7 +71,8 @@ fun OcrScannerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val uiScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val ocrResult by viewModel.ocrResult.collectAsStateWithLifecycle()
@@ -230,7 +234,13 @@ fun OcrScannerScreen(
                                 IconButton(
                                     onClick = {
                                         val txt = ocrResult?.fullText.orEmpty()
-                                        if (txt.isNotBlank()) clipboard.setText(AnnotatedString(txt))
+                                        if (txt.isNotBlank()) {
+                                            uiScope.launch {
+                                                clipboard.setClipEntry(
+                                                    ClipEntry(ClipData.newPlainText("VISION AI OCR", txt))
+                                                )
+                                            }
+                                        }
                                     },
                                     modifier = Modifier.testTag("ocr_copy_button")
                                 ) {

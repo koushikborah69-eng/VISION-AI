@@ -4,6 +4,7 @@ import android.util.Log
 import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.DashcamHazard
 import com.visionai.smartcamera.domain.model.HazardSeverity
+import com.visionai.smartcamera.domain.model.MotionDirection
 import com.visionai.smartcamera.domain.model.ObjectCategory
 import com.visionai.smartcamera.domain.model.SpeedReliability
 import com.visionai.smartcamera.domain.model.TrackedObject
@@ -38,6 +39,8 @@ class DashcamKinematicsEngine(
 
     private val trackHistory = mutableMapOf<Int, MutableList<PositionSample>>()
     private val smoothedSpeedByTrack = mutableMapOf<Int, Float>()
+    private val smoothedDistanceByTrack = mutableMapOf<Int, Float>()
+    private val distanceOutlierCountByTrack = mutableMapOf<Int, Int>()
     private val lastSeenTimestampByTrack = mutableMapOf<Int, Long>()
     private var cumulativeCamShiftXNorm: Float = 0f
 
@@ -60,11 +63,15 @@ class DashcamKinematicsEngine(
         for (staleId in staleIds) {
             trackHistory.remove(staleId)
             smoothedSpeedByTrack.remove(staleId)
+            smoothedDistanceByTrack.remove(staleId)
+            distanceOutlierCountByTrack.remove(staleId)
             lastSeenTimestampByTrack.remove(staleId)
         }
         // Also prune any orphaned entry without a timestamp
         trackHistory.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
         smoothedSpeedByTrack.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
+        smoothedDistanceByTrack.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
+        distanceOutlierCountByTrack.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
 
         val effectiveFocalPx = calibration.effectiveFocalLengthPx()
         val isCalValid = calibration.isCalibrated && effectiveFocalPx > 0f
@@ -88,10 +95,23 @@ class DashcamKinematicsEngine(
                 lastSeenTimestampByTrack[track.trackId] = timestampMs
             }
 
-            val (estimatedDistance, distanceMethod) = estimateDistanceWithMethod(track, calibration)
+            val (rawDistance, distanceMethod) = estimateDistanceWithMethod(track, calibration)
+            val estimatedDistance = when {
+                !isCalValid || rawDistance == null -> null
+                track.isCoasted -> smoothedDistanceByTrack[track.trackId] ?: rawDistance
+                else -> {
+                    val prevDist = smoothedDistanceByTrack[track.trackId]
+                    val prevOutliers = distanceOutlierCountByTrack[track.trackId] ?: 0
+                    val (filtered, nextOutliers) = filterDistanceSample(prevDist, rawDistance, prevOutliers)
+                    smoothedDistanceByTrack[track.trackId] = filtered
+                    distanceOutlierCountByTrack[track.trackId] = nextOutliers
+                    filtered
+                }
+            }
             var speedKmh: Float? = null
             var isSpeedAvailable = false
             var isStationary = false
+            var motionDirection = MotionDirection.UNKNOWN
             var reliability = SpeedReliability.UNCALIBRATED
             var speedNote: String
             var unavailableReason: String? = null
@@ -193,9 +213,17 @@ class DashcamKinematicsEngine(
                         if (smoothedKmh < STATIONARY_THRESHOLD_KMH) {
                             speedKmh = 0f
                             isStationary = true
+                            motionDirection = MotionDirection.STATIONARY
                             speedNote = "Stationary confirmed ($distanceMethod)"
                         } else {
                             speedKmh = smoothedKmh
+                            motionDirection = when {
+                                abs(relativeDepthSpeedMps) >= abs(vxMps) * 0.85f && relativeDepthSpeedMps > 0.55f -> MotionDirection.APPROACHING
+                                abs(relativeDepthSpeedMps) >= abs(vxMps) * 0.85f && relativeDepthSpeedMps < -0.55f -> MotionDirection.DEPARTING
+                                vxMps < -0.45f -> MotionDirection.MOVING_LEFT
+                                vxMps > 0.45f -> MotionDirection.MOVING_RIGHT
+                                else -> MotionDirection.UNKNOWN
+                            }
                             speedNote = "Estimated ($distanceMethod + motion comp)"
                         }
                         isSpeedAvailable = true
@@ -230,6 +258,7 @@ class DashcamKinematicsEngine(
                 speedKmh = 0f
                 isSpeedAvailable = true
                 isStationary = true
+                motionDirection = MotionDirection.STATIONARY
                 speedNote = "Stationary class (clamped 0 km/h)"
                 reliability = SpeedReliability.CALIBRATED_ESTIMATE
             }
@@ -278,7 +307,8 @@ class DashcamKinematicsEngine(
                 speedStatusNote = speedNote,
                 speedReliability = reliability,
                 isStationary = isStationary,
-                distanceMethod = distanceMethod
+                distanceMethod = distanceMethod,
+                motionDirection = motionDirection
             )
         }
 
@@ -317,8 +347,13 @@ class DashcamKinematicsEngine(
             null
         }
 
+        val isGroundContactClass = track.category.isVehicle || track.category == ObjectCategory.HUMAN
         val belowHorizon = track.boundingBox.bottom - calibration.horizonYRatio
-        val groundDist = if (calibration.frameHeightPx > 0 && calibration.cameraHeightMeters > 0.3f && belowHorizon > 0.03f) {
+        val groundDist = if (isGroundContactClass &&
+            calibration.frameHeightPx > 0 &&
+            calibration.cameraHeightMeters > 0.3f &&
+            belowHorizon > 0.03f
+        ) {
             val pixelBelowHorizon = belowHorizon * calibration.frameHeightPx
             ((calibration.cameraHeightMeters * effectiveFocalPx) / pixelBelowHorizon)
                 .takeIf { it.isFinite() && it in 0.5f..250f }
@@ -329,8 +364,14 @@ class DashcamKinematicsEngine(
         return when {
             widthDist != null && pixelWidth >= 32f -> widthDist to "pinhole"
             widthDist != null && groundDist != null -> {
-                // Distant small box: blend ground-plane perspective (less sensitive to width noise) with pinhole
-                (groundDist * 0.6f + widthDist * 0.4f) to "perspective+pinhole"
+                val consistencyRatio = maxOf(widthDist, groundDist) / minOf(widthDist, groundDist).coerceAtLeast(0.5f)
+                if (consistencyRatio > 2.8f) {
+                    // Large divergence (e.g., slight camera pitch/ramp): favor pinhole cautiously
+                    (widthDist * 0.70f + groundDist * 0.30f) to "pinhole+persp"
+                } else {
+                    // Distant small box: blend ground-plane perspective (lower width jitter) with pinhole
+                    (groundDist * 0.60f + widthDist * 0.40f) to "perspective+pinhole"
+                }
             }
             groundDist != null -> groundDist to "ground-plane"
             widthDist != null -> widthDist to "pinhole-far"
@@ -342,6 +383,8 @@ class DashcamKinematicsEngine(
     fun reset() {
         trackHistory.clear()
         smoothedSpeedByTrack.clear()
+        smoothedDistanceByTrack.clear()
+        distanceOutlierCountByTrack.clear()
         lastSeenTimestampByTrack.clear()
         cumulativeCamShiftXNorm = 0f
     }
@@ -356,5 +399,35 @@ class DashcamKinematicsEngine(
         const val MIN_BASELINE_SAMPLES = 3
         const val MIN_FRAME_SPAN_SEC = 0.25f
         const val TRACK_HISTORY_TTL_MS = 1500L
+        const val DISTANCE_OUTLIER_JUMP_RATIO = 0.55f
+
+        /**
+         * Temporal distance EMA filter with single-frame outlier jump clamping.
+         * Suppresses bounding-box jitter while accepting genuine sustained changes on the 2nd frame.
+         * Returns (smoothedDistanceMeters, nextConsecutiveOutlierCount).
+         */
+        fun filterDistanceSample(
+            previousMeters: Float?,
+            rawMeters: Float,
+            consecutiveOutliers: Int = 0
+        ): Pair<Float, Int> {
+            if (previousMeters == null || !previousMeters.isFinite() || previousMeters <= 0f) {
+                return rawMeters.coerceIn(0.5f, 250f) to 0
+            }
+            val relChange = abs(rawMeters - previousMeters) / previousMeters.coerceAtLeast(1f)
+            return if (relChange > DISTANCE_OUTLIER_JUMP_RATIO && consecutiveOutliers < 1) {
+                // Clamp single-frame spike to ±25% until confirmed by the next frame
+                val clamped = if (rawMeters > previousMeters) {
+                    previousMeters * 1.25f
+                } else {
+                    previousMeters * 0.75f
+                }
+                clamped.coerceIn(0.5f, 250f) to (consecutiveOutliers + 1)
+            } else {
+                val alpha = if (relChange > 0.20f) 0.72f else 0.50f
+                val smoothed = previousMeters * (1f - alpha) + rawMeters * alpha
+                smoothed.coerceIn(0.5f, 250f) to 0
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
@@ -61,10 +62,14 @@ import com.visionai.smartcamera.domain.model.SceneEnvironment
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
 import com.visionai.smartcamera.domain.model.VoiceSettings
+import com.visionai.smartcamera.sensors.CompassState
 import com.visionai.smartcamera.sensors.DeviceHealthMonitor
 import com.visionai.smartcamera.sensors.DeviceHealthState
+import com.visionai.smartcamera.sensors.DeviceLocationMonitor
 import com.visionai.smartcamera.sensors.DeviceSensorMonitor
+import com.visionai.smartcamera.sensors.GpsTelemetryState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -117,6 +122,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val cameraManager = CameraControllerManager(appContext, mediaStoreRepository)
     private val sensorMonitor = DeviceSensorMonitor(appContext)
     private val healthMonitor = DeviceHealthMonitor(appContext)
+    private val locationMonitor = DeviceLocationMonitor(appContext)
     private val voiceAlertQueue = VoiceAlertQueue()
 
     private val tracker = ObjectTracker(
@@ -159,7 +165,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     val cameraState: StateFlow<CameraHardwareState> = cameraManager.hardwareState
     val voiceState: StateFlow<VoiceAssistantState> = voiceAssistant.state
     val horizonState: StateFlow<HorizonState> = sensorMonitor.horizonState
+    val compassState: StateFlow<CompassState> = sensorMonitor.compassState
     val deviceHealth: StateFlow<DeviceHealthState> = healthMonitor.healthState
+    val gpsState: StateFlow<GpsTelemetryState> = locationMonitor.gpsState
 
     val previousModelId: StateFlow<String?> = settingsRepository.previousModelId
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -278,11 +286,21 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var latestFrameRotation: Int = 0
     @Volatile
-    private var lastFrameTickMs: Long = 0L
+    private var lastFrameElapsedMs: Long = 0L
+    @Volatile
+    private var wasTrackingEnabled: Boolean = true
 
     init {
         sensorMonitor.start()
         healthMonitor.start()
+        locationMonitor.start()
+        viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(2000L)
+                healthMonitor.refreshSystemMetrics()
+                locationMonitor.refreshStaleness()
+            }
+        }
         viewModelScope.launch {
             combine(
                 settingsRepository.activeModelId,
@@ -327,16 +345,18 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun setupCameraFrameCallback() {
+        cameraManager.canAcceptFrame = { !isProcessingFrame.get() }
         cameraManager.onFrameAvailable = { bitmap, rotation, timestampMs ->
             if (!isProcessingFrame.compareAndSet(false, true)) {
                 if (!bitmap.isRecycled) bitmap.recycle()
             } else {
-                val prevTick = lastFrameTickMs
-                if (prevTick > 0L && timestampMs > prevTick) {
-                    val instantFps = 1000f / (timestampMs - prevTick)
+                val elapsedNow = SystemClock.elapsedRealtime()
+                val prevElapsed = lastFrameElapsedMs
+                if (prevElapsed > 0L && elapsedNow > prevElapsed) {
+                    val instantFps = 1000f / (elapsedNow - prevElapsed)
                     _measuredFps.value = (_measuredFps.value * 0.7f) + (instantFps * 0.3f)
                 }
-                lastFrameTickMs = timestampMs
+                lastFrameElapsedMs = elapsedNow
 
                 synchronized(frameLock) {
                     val oldBitmap = latestFrameBitmap
@@ -387,9 +407,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val settings = appSettings.value
+        val earlyMargin = 0.04f + (settings.detectionSensitivity.coerceIn(0.1f, 1.0f) * 0.14f)
         val fullResult = objectDetector.detect(
             bitmap = bitmap,
             confidenceThreshold = settings.confidenceThreshold,
+            earlyVehicleThreshold = (settings.confidenceThreshold - earlyMargin).coerceAtLeast(0.25f),
             maxDetections = settings.maxDetections,
             timestampMs = timestampMs
         )
@@ -438,18 +460,41 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val tracks = tracker.update(combinedDetections, timestampMs)
+        val tracks = if (settings.objectTrackingEnabled) {
+            wasTrackingEnabled = true
+            tracker.update(combinedDetections, timestampMs)
+        } else {
+            if (wasTrackingEnabled) {
+                wasTrackingEnabled = false
+                tracker.reset()
+                dashcamEngine.reset()
+            }
+            combinedDetections.mapIndexed { idx, d ->
+                TrackedObject(
+                    trackId = idx + 1,
+                    label = d.label,
+                    category = d.category,
+                    confidence = d.confidence,
+                    boundingBox = d.boundingBox,
+                    firstSeenMs = timestampMs,
+                    lastSeenMs = timestampMs,
+                    consecutiveHits = 1
+                )
+            }
+        }
         val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
         val rawCal = calibrationConfig.value
         sensorMonitor.latestOpticalShiftYNorm = motionMetrics.cameraShiftYNorm
         sensorMonitor.isCalibrated = rawCal.isCalibrated
         sensorMonitor.baseHorizonYRatio = rawCal.horizonYRatio
         val activeHorizonY = if (horizonState.value.isSensorActive) horizonState.value.horizonYRatio else rawCal.horizonYRatio
+        val liveGpsSpeedMps = gpsState.value.speedMetersPerSec
 
         val cal = rawCal.copy(
             frameWidthPx = frameWidth,
             frameHeightPx = frameHeight,
-            horizonYRatio = activeHorizonY
+            horizonYRatio = activeHorizonY,
+            egoSpeedMetersPerSec = liveGpsSpeedMps ?: rawCal.egoSpeedMetersPerSec
         )
         val (telemetries, hazards) = dashcamEngine.analyze(
             tracks = tracks,
@@ -528,6 +573,24 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 confidenceThreshold = settings.confidenceThreshold
             )
             if (pendingEvents.isNotEmpty()) {
+                val telemetryByLabel = telemetries.groupBy { it.label.lowercase() }
+                val enrichedEvents = pendingEvents.map { evt ->
+                    val matchingTel = telemetryByLabel[evt.objectName.trim().lowercase()]?.firstOrNull()
+                    if (matchingTel != null) {
+                        val dStr = matchingTel.estimatedDistanceMeters?.let {
+                            String.format(Locale.US, "%.1fm", it)
+                        } ?: "-- m"
+                        val sStr = if (matchingTel.isSpeedAvailable && matchingTel.estimatedSpeedKmh != null) {
+                            "${matchingTel.estimatedSpeedKmh.toInt()} km/h"
+                        } else {
+                            "-- km/h"
+                        }
+                        val note = "${evt.voiceAnnouncement} [DIST: $dStr | SPD: $sStr | ${matchingTel.motionDirection.shortLabel}]".trim()
+                        evt.copy(voiceAnnouncement = note)
+                    } else {
+                        evt
+                    }
+                }
                 val snapshotCopy = runCatching {
                     if (!bitmap.isRecycled) bitmap.copy(Bitmap.Config.ARGB_8888, false) else null
                 }.getOrNull()
@@ -535,7 +598,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
                         memoryRepository.recordDetectionEvents(
-                            events = pendingEvents,
+                            events = enrichedEvents,
                             sessionId = sessionId,
                             sessionLabel = sessionLabel,
                             sourceMode = sourceModeSnapshot,
@@ -995,6 +1058,71 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 cycleFlash()
                 voiceAssistant.speak("फ्लैश मोड बदल दिया गया है।", vs.speechRate, true)
             }
+            VoiceCommand.OpenMemory -> {
+                _navCommands.tryEmit(NavigationCommand.OpenMemory)
+                voiceAssistant.speak("विज़ुअल मेमोरी खुल रही है।", vs.speechRate, true)
+            }
+            VoiceCommand.SystemStatus -> {
+                val health = deviceHealth.value
+                val gpsText = when (gpsState.value.status) {
+                    com.visionai.smartcamera.sensors.GpsLockStatus.LOCKED -> "जीपीएस लॉक है"
+                    com.visionai.smartcamera.sensors.GpsLockStatus.SEARCHING -> "जीपीएस खोज रहा है"
+                    com.visionai.smartcamera.sensors.GpsLockStatus.NO_PERMISSION -> "जीपीएस के लिए लोकेशन अनुमति आवश्यक है"
+                    com.visionai.smartcamera.sensors.GpsLockStatus.PROVIDER_DISABLED -> "जीपीएस बंद है"
+                }
+                val cpuText = health.appCpuPercent?.let { ", ऐप सीपीयू $it प्रतिशत" }.orEmpty()
+                val ramText = if (health.ramTotalMb > 0L) ", रैम ${health.ramPercent} प्रतिशत" else ""
+                val msg = "बैटरी ${health.batteryPercent} प्रतिशत$cpuText$ramText, और $gpsText।"
+                voiceAssistant.speak(msg, vs.speechRate, vs.preferHindiLanguage)
+                _statusToast.value = msg
+            }
+            VoiceCommand.ReportNearestSpeed -> {
+                val cal = calibrationConfig.value
+                val nearest = _liveFrame.value.telemetries
+                    .filter { it.estimatedDistanceMeters != null }
+                    .minByOrNull { it.estimatedDistanceMeters ?: Float.MAX_VALUE }
+                val msg = when {
+                    !cal.isCalibrated -> "दूरी और गति के लिए पहले कैमरा कैलिब्रेशन चालू करें।"
+                    nearest == null -> "अभी किसी वाहन या व्यक्ति की कैलिब्रेटेड दूरी उपलब्ध नहीं है।"
+                    nearest.isSpeedAvailable && nearest.estimatedSpeedKmh != null -> {
+                        val d = String.format(Locale.US, "%.1f", nearest.estimatedDistanceMeters)
+                        "सबसे नज़दीकी ${nearest.label} $d मीटर पर है, गति ${nearest.estimatedSpeedKmh.toInt()} किलोमीटर प्रति घंटा।"
+                    }
+                    else -> {
+                        val d = String.format(Locale.US, "%.1f", nearest.estimatedDistanceMeters)
+                        "सबसे नज़दीकी ${nearest.label} $d मीटर पर है, गति अभी मापी नहीं गई है।"
+                    }
+                }
+                voiceAssistant.speak(msg, vs.speechRate, vs.preferHindiLanguage)
+                _statusToast.value = msg
+            }
+            VoiceCommand.ToggleHudPanels -> {
+                val next = !appSettings.value.showTelemetryPanels
+                updateAppSettings { it.copy(showTelemetryPanels = next) }
+                voiceAssistant.speak(
+                    if (next) "एचयूडी पैनल चालू हो गए हैं।" else "एचयूडी पैनल छुप गए हैं।",
+                    vs.speechRate,
+                    vs.preferHindiLanguage
+                )
+            }
+            VoiceCommand.ToggleScanningAnimation -> {
+                val next = !appSettings.value.scanningAnimationEnabled
+                updateAppSettings { it.copy(scanningAnimationEnabled = next) }
+                voiceAssistant.speak(
+                    if (next) "स्कैनिंग एनीमेशन चालू है।" else "स्कैनिंग एनीमेशन बंद है।",
+                    vs.speechRate,
+                    vs.preferHindiLanguage
+                )
+            }
+            VoiceCommand.ToggleOrangeHighlight -> {
+                val next = !appSettings.value.hudOrangeHighlights
+                updateAppSettings { it.copy(hudOrangeHighlights = next) }
+                voiceAssistant.speak(
+                    if (next) "ऑरेंज टारगेट हाईलाइट चालू है।" else "कैटेगरी रंग चालू हैं।",
+                    vs.speechRate,
+                    vs.preferHindiLanguage
+                )
+            }
             is VoiceCommand.Unrecognized -> {
                 _statusToast.value = "Command not matched: \"${command.rawText}\""
             }
@@ -1331,10 +1459,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _statusToast.value = null
     }
 
+    fun refreshLocationPermissionState() {
+        locationMonitor.start()
+    }
+
     override fun onCleared() {
         super.onCleared()
         sensorMonitor.stop()
         healthMonitor.stop()
+        locationMonitor.stop()
         cameraManager.shutdown()
         voiceAssistant.shutdown()
         ocrEngine.close()

@@ -189,7 +189,7 @@ fun SpeedCalibrationDialog(
                     modifier = Modifier.testTag("calibration_hood_mask_slider")
                 )
                 Text(
-                    text = "Note: Monocular camera speed is estimated. Stationary classes (signs/lights) are clamped to 0 km/h. Disable calibration indoors to show UNCALIBRATED.",
+                    text = "Note: Monocular camera distance and speed are approximate visual estimates (not radar-grade). Stationary classes (signs/lights) clamp to 0 km/h; unavailable values display as --. Disable calibration indoors.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HazardAmber
                 )

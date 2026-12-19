@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
@@ -83,11 +84,17 @@ class CameraControllerManager(
 
     private val isProcessingFrame = AtomicBoolean(false)
     @Volatile
-    private var lastAnalyzedTimestampMs: Long = 0L
+    private var lastAnalyzedElapsedMs: Long = 0L
     @Volatile
     private var analysisFrameCount: Long = 0L
     @Volatile
+    private var lastEmittedFrameW: Int = 0
+    @Volatile
+    private var lastEmittedFrameH: Int = 0
+    @Volatile
     var targetInferenceFps: Int = 6
+    @Volatile
+    var canAcceptFrame: (() -> Boolean)? = null
     @Volatile
     var onFrameAvailable: ((Bitmap, Int, Long) -> Unit)? = null
 
@@ -247,21 +254,27 @@ class CameraControllerManager(
 
     private fun handleImageAnalysisFrame(imageProxy: ImageProxy, useBackCamera: Boolean) {
         try {
-            val now = System.currentTimeMillis()
+            val elapsedNow = SystemClock.elapsedRealtime()
             val minIntervalMs = (1000L / targetInferenceFps.coerceIn(1, 15))
-            if (now - lastAnalyzedTimestampMs < minIntervalMs) {
+            if (lastAnalyzedElapsedMs > 0L && (elapsedNow - lastAnalyzedElapsedMs) < minIntervalMs) {
                 return
             }
             val callback = onFrameAvailable ?: return
+            // Skip expensive YUV->ARGB conversion & rotation completely while downstream AI is busy
+            if (canAcceptFrame?.invoke() == false) {
+                return
+            }
             if (!isProcessingFrame.compareAndSet(false, true)) {
                 return
             }
-            lastAnalyzedTimestampMs = now
+            lastAnalyzedElapsedMs = elapsedNow
+            val wallNowMs = System.currentTimeMillis()
             try {
                 val rawBitmap = imageProxy.toBitmap()
                 val rotation = imageProxy.imageInfo.rotationDegrees
                 val rotated = rotateBitmapIfNeeded(rawBitmap, rotation, !useBackCamera)
                 val count = ++analysisFrameCount
+                val dimsChanged = rotated.width != lastEmittedFrameW || rotated.height != lastEmittedFrameH
                 if (count == 1L || count % 30L == 0L) {
                     Log.d(
                         TAG,
@@ -270,12 +283,17 @@ class CameraControllerManager(
                             "cfg=${rotated.config}"
                     )
                 }
-                _hardwareState.value = _hardwareState.value.copy(
-                    analysisFramesReceived = count,
-                    analysisFrameWidth = rotated.width,
-                    analysisFrameHeight = rotated.height
-                )
-                callback(rotated, rotation, now)
+                // Throttle StateFlow updates to avoid triggering redundant Compose recompositions every frame
+                if (count == 1L || dimsChanged || count % 15L == 0L) {
+                    lastEmittedFrameW = rotated.width
+                    lastEmittedFrameH = rotated.height
+                    _hardwareState.value = _hardwareState.value.copy(
+                        analysisFramesReceived = count,
+                        analysisFrameWidth = rotated.width,
+                        analysisFrameHeight = rotated.height
+                    )
+                }
+                callback(rotated, rotation, wallNowMs)
             } finally {
                 isProcessingFrame.set(false)
             }
@@ -476,6 +494,10 @@ class CameraControllerManager(
         camera = null
         boundLifecycleRef = null
         boundUseBackCamera = null
+        analysisFrameCount = 0L
+        lastAnalyzedElapsedMs = 0L
+        lastEmittedFrameW = 0
+        lastEmittedFrameH = 0
         _hardwareState.value = _hardwareState.value.copy(isBound = false, isRecording = false)
     }
 

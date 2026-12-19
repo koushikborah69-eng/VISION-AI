@@ -1,5 +1,6 @@
 package com.visionai.smartcamera.sensors
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,16 +22,23 @@ data class DeviceHealthState(
     val isThrottled: Boolean = false,
     val throttleReason: String = "",
     val recommendedMaxFps: Int = 15,
-    val forceCpuFallback: Boolean = false
+    val forceCpuFallback: Boolean = false,
+    val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+    val appCpuPercent: Int? = null,
+    val ramUsedMb: Long = 0L,
+    val ramTotalMb: Long = 0L,
+    val ramPercent: Int = 0
 )
 
 /**
- * Monitors Android thermal status (API 29+) and battery percentage to step down
- * inference FPS or fall back cleanly to CPU XNNPACK before overheating or draining.
+ * Monitors Android thermal status (API 29+), battery percentage, real device RAM
+ * ([ActivityManager.MemoryInfo]), and real app CPU utilization ([Process.getElapsedCpuTime])
+ * to drive diagnostics and step down inference before overheating or draining.
  */
 class DeviceHealthMonitor(private val context: Context) {
 
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     private var thermalListener: Any? = null
     private var batteryReceiver: BroadcastReceiver? = null
     private var isStarted = false
@@ -36,13 +46,24 @@ class DeviceHealthMonitor(private val context: Context) {
     private var lastThermalLevel = 0
     private var lastBatteryPct = 100
     private var lastCharging = false
+    private var prevCpuTimeMs = 0L
+    private var prevWallTimeMs = 0L
+    private var lastAppCpuPercent: Int? = null
+    private var lastRamUsedMb = 0L
+    private var lastRamTotalMb = 0L
+    private var lastRamPercent = 0
 
-    private val _healthState = MutableStateFlow(DeviceHealthState())
+    private val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+
+    private val _healthState = MutableStateFlow(DeviceHealthState(cpuCores = cpuCores))
     val healthState: StateFlow<DeviceHealthState> = _healthState.asStateFlow()
 
     fun start() {
         if (isStarted) return
         isStarted = true
+        prevCpuTimeMs = runCatching { Process.getElapsedCpuTime() }.getOrDefault(0L)
+        prevWallTimeMs = SystemClock.elapsedRealtime()
+        refreshSystemMetrics()
 
         // Register battery state receiver
         runCatching {
@@ -82,6 +103,38 @@ class DeviceHealthMonitor(private val context: Context) {
                 publishState()
             }
         }
+    }
+
+    /**
+     * Samples real device RAM usage and process CPU usage delta safely.
+     * Should be called periodically (e.g. every 2s) rather than every frame.
+     */
+    fun refreshSystemMetrics() {
+        runCatching {
+            val mi = ActivityManager.MemoryInfo()
+            activityManager?.getMemoryInfo(mi)
+            if (mi.totalMem > 0L) {
+                val totalMb = mi.totalMem / (1024L * 1024L)
+                val usedBytes = (mi.totalMem - mi.availMem).coerceAtLeast(0L)
+                lastRamTotalMb = totalMb
+                lastRamUsedMb = usedBytes / (1024L * 1024L)
+                lastRamPercent = ((usedBytes * 100.0) / mi.totalMem).toInt().coerceIn(0, 100)
+            }
+        }
+
+        runCatching {
+            val nowWall = SystemClock.elapsedRealtime()
+            val nowCpu = Process.getElapsedCpuTime()
+            val wallDelta = nowWall - prevWallTimeMs
+            if (prevWallTimeMs > 0L && wallDelta >= 250L) {
+                val cpuDelta = (nowCpu - prevCpuTimeMs).coerceAtLeast(0L)
+                val pct = ((cpuDelta * 100f) / (wallDelta * cpuCores)).toInt().coerceIn(0, 100)
+                lastAppCpuPercent = pct
+                prevCpuTimeMs = nowCpu
+                prevWallTimeMs = nowWall
+            }
+        }
+        publishState()
     }
 
     fun stop() {
@@ -130,7 +183,12 @@ class DeviceHealthMonitor(private val context: Context) {
             isThrottled = reasons.isNotEmpty(),
             throttleReason = reasons.joinToString(" • "),
             recommendedMaxFps = effectiveMaxFps,
-            forceCpuFallback = cpuThermal || criticalBattery
+            forceCpuFallback = cpuThermal || criticalBattery,
+            cpuCores = cpuCores,
+            appCpuPercent = lastAppCpuPercent,
+            ramUsedMb = lastRamUsedMb,
+            ramTotalMb = lastRamTotalMb,
+            ramPercent = lastRamPercent
         )
     }
 }

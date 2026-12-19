@@ -173,6 +173,54 @@ fun AppSettingsScreen(
                             onCheckedChange = { lane -> viewModel.updateAppSettings { it.copy(laneGuidesEnabled = lane) } }
                         )
 
+                        Text(
+                            text = "Detection Sensitivity: ${(settings.detectionSensitivity * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Slider(
+                            value = settings.detectionSensitivity,
+                            onValueChange = { sens -> viewModel.updateAppSettings { it.copy(detectionSensitivity = sens) } },
+                            valueRange = 0.10f..1.00f,
+                            colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan),
+                            modifier = Modifier.testTag("detection_sensitivity_slider")
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Mark 85 Orange Highlights",
+                            subtitle = "Use futuristic orange target boxes and corner brackets on live HUD",
+                            checked = settings.hudOrangeHighlights,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(hudOrangeHighlights = enabled) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Arc-Reactor Scanning Animation",
+                            subtitle = "Animated circular reticle while AI scanning and model are active",
+                            checked = settings.scanningAnimationEnabled,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(scanningAnimationEnabled = enabled) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "HUD Telemetry Panels",
+                            subtitle = "Show collapsible left system rail and right target intel rail",
+                            checked = settings.showTelemetryPanels,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(showTelemetryPanels = enabled) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Show FPS Display",
+                            subtitle = "Display live camera/inference frame rate inside system panel",
+                            checked = settings.showFpsDisplay,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(showFpsDisplay = enabled) } }
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Object Tracking",
+                            subtitle = "Maintain persistent tracking IDs, direction, and speed across frames",
+                            checked = settings.objectTrackingEnabled,
+                            onCheckedChange = { enabled -> viewModel.updateAppSettings { it.copy(objectTrackingEnabled = enabled) } }
+                        )
+
                         SettingsSwitchRow(
                             title = "Long-Range ROI Zoom Pass",
                             subtitle = "Extra center-crop detection pass for distant vehicles and signs",

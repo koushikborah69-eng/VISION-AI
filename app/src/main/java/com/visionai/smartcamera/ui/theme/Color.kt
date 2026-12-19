@@ -27,3 +27,13 @@ val CategoryCoral = Color(0xFFFF80AB)
 val TextPrimary = Color(0xFFEAF4FF)
 val TextSecondary = Color(0xFF9BB2D1)
 val TextMuted = Color(0xFF637B9D)
+
+// Iron Man Mark 85 Holographic HUD Palette
+val Mark85Cyan = Color(0xFF00F0FF)
+val Mark85Blue = Color(0xFF1A7BFF)
+val Mark85Orange = Color(0xFFFF6D00)
+val Mark85OrangeBright = Color(0xFFFF9E40)
+val Mark85Glass = Color(0xB3040B16)
+val Mark85GlassLight = Color(0x8A071629)
+val Mark85BorderCyan = Color(0x9900F0FF)
+val Mark85BorderOrange = Color(0xCCFF6D00)

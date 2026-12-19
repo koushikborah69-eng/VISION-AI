@@ -1,0 +1,105 @@
+package com.visionai.smartcamera.domain.logic
+
+import com.visionai.smartcamera.domain.model.ObjectCategory
+import com.visionai.smartcamera.domain.model.TrackedObject
+
+sealed interface VoiceCommand {
+    data object OpenCamera : VoiceCommand
+    data object CapturePhoto : VoiceCommand
+    data object StartVideoRecording : VoiceCommand
+    data object StopVideoRecording : VoiceCommand
+    data object DescribeFrontScene : VoiceCommand
+    data object CountVehicles : VoiceCommand
+    data object EnableDashcamMode : VoiceCommand
+    data object StopScanning : VoiceCommand
+    data object StartScanning : VoiceCommand
+    data object SwitchCamera : VoiceCommand
+    data object ToggleFlash : VoiceCommand
+    data object OpenOcrScanner : VoiceCommand
+    data class Unrecognized(val rawText: String) : VoiceCommand
+}
+
+object VoiceCommandParser {
+
+    fun parse(spokenText: String): VoiceCommand {
+        val text = spokenText.trim().lowercase()
+        if (text.isEmpty()) return VoiceCommand.Unrecognized(spokenText)
+
+        return when {
+            "dashcam" in text || "gaadi mode" in text -> VoiceCommand.EnableDashcamMode
+            "ocr" in text || "text padho" in text || "scan text" in text -> VoiceCommand.OpenOcrScanner
+            ("video" in text || "recording" in text) &&
+                ("band" in text || "roko" in text || "stop" in text) -> VoiceCommand.StopVideoRecording
+            "video" in text || "recording shuru" in text || "record" in text -> VoiceCommand.StartVideoRecording
+            "photo" in text || "tasveer" in text || "kheecho" in text || "capture" in text -> VoiceCommand.CapturePhoto
+            ("scanning" in text || "scan" in text || "detection" in text) &&
+                ("band" in text || "roko" in text || "stop" in text) -> VoiceCommand.StopScanning
+            ("scanning" in text || "scan" in text || "detection" in text) &&
+                ("shuru" in text || "chalu" in text || "start" in text) -> VoiceCommand.StartScanning
+            "camera badlo" in text || "switch camera" in text || "front camera" in text || "back camera" in text -> VoiceCommand.SwitchCamera
+            "flash" in text || "light" in text -> VoiceCommand.ToggleFlash
+            "kitni gaadi" in text || "how many car" in text || "vehicles" in text -> VoiceCommand.CountVehicles
+            "samne kya" in text || "saamne kya" in text || "what is in front" in text || "kya dikh raha" in text -> VoiceCommand.DescribeFrontScene
+            "camera kholo" in text || "open camera" in text -> VoiceCommand.OpenCamera
+            else -> VoiceCommand.Unrecognized(spokenText)
+        }
+    }
+
+    fun buildHindiSceneAnnouncement(
+        tracks: List<TrackedObject>,
+        isModelActive: Boolean
+    ): String {
+        if (!isModelActive) {
+            return "अभी कोई एआई ऑब्जेक्ट डिटेक्शन मॉडल लोड नहीं है। मॉडल मैनेजमेंट में मॉडल चुनें।"
+        }
+        if (tracks.isEmpty()) {
+            return "अभी कैमरे के सामने कोई स्पष्ट वस्तु दिखाई नहीं दे रही है।"
+        }
+
+        val counts = tracks.groupingBy { it.category }.eachCount()
+        if (counts.size == 1 && counts[ObjectCategory.HUMAN] == 1) {
+            return "सामने एक व्यक्ति दिखाई दे रहा है।"
+        }
+
+        val parts = counts.entries
+            .sortedByDescending { it.value }
+            .take(4)
+            .map { (category, count) ->
+                val word = if (count == 1) category.hindiSingular else category.hindiPlural
+                "${hindiCountWord(count)} $word"
+            }
+
+        val joined = when (parts.size) {
+            1 -> parts.first()
+            else -> parts.dropLast(1).joinToString(", ") + " और " + parts.last()
+        }
+        return "सामने $joined दिखाई दे रहे हैं।"
+    }
+
+    fun buildHindiVehicleCountResponse(
+        tracks: List<TrackedObject>,
+        isModelActive: Boolean
+    ): String {
+        if (!isModelActive) {
+            return "वाहन पहचान के लिए पहले मॉडल मैनेजमेंट में एआई मॉडल लोड करें।"
+        }
+        val vehicles = tracks.filter { it.category.isVehicle }
+        if (vehicles.isEmpty()) {
+            return "अभी सामने कोई वाहन दिखाई नहीं दे रहा है।"
+        }
+        val total = vehicles.size
+        val summary = vehicles.groupingBy { it.category }.eachCount().entries.joinToString(", ") { (cat, c) ->
+            "${hindiCountWord(c)} ${if (c == 1) cat.hindiSingular else cat.hindiPlural}"
+        }
+        return "कुल ${hindiCountWord(total)} वाहन हैं: $summary।"
+    }
+
+    private fun hindiCountWord(count: Int): String = when (count) {
+        1 -> "एक"
+        2 -> "दो"
+        3 -> "तीन"
+        4 -> "चार"
+        5 -> "पाँच"
+        else -> count.toString()
+    }
+}

@@ -220,7 +220,8 @@ class LiteRtObjectDetector {
         bitmap: Bitmap,
         confidenceThreshold: Float,
         maxDetections: Int,
-        timestampMs: Long
+        timestampMs: Long,
+        earlyVehicleThreshold: Float? = null
     ): InferenceResult = withContext(inferenceDispatcher) {
         val interp = interpreter ?: return@withContext InferenceResult(
             detections = emptyList(),
@@ -315,9 +316,10 @@ class LiteRtObjectDetector {
             }
             val topLabel = if (topIdx >= 0) CocoLabels.resolveLabel(topIdx, activeLabels) else ""
 
-            val earlyVehicleThr = if (confidenceThreshold <= 0.60f) {
-                minOf(confidenceThreshold, EARLY_VEHICLE_MIN_CONF)
-            } else {
+            val earlyVehicleThr = earlyVehicleThreshold?.coerceIn(0.20f, confidenceThreshold)
+                ?: if (confidenceThreshold <= 0.60f) {
+                    minOf(confidenceThreshold, EARLY_VEHICLE_MIN_CONF)
+                } else {
                 confidenceThreshold
             }
             val detections = DetectionPostProcessor.parseSsdOutputs(
