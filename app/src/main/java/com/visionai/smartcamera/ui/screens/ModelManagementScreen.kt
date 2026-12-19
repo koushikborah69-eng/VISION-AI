@@ -19,7 +19,9 @@ import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -55,6 +57,7 @@ fun ModelManagementScreen(
 ) {
     val models by viewModel.installedModels.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanningEnabled.collectAsStateWithLifecycle()
 
     val importModelLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -99,17 +102,30 @@ fun ModelManagementScreen(
                 item {
                     val (statusTitle, statusDetail, accent) = when (val s = modelStatus) {
                         is ModelStatus.Ready -> Triple(
-                            "LiteRT Runtime Active",
-                            "Accelerator: ${s.accelerator} • Input: ${s.inputWidth}x${s.inputHeight}",
+                            s.modelName.ifBlank { "LiteRT Runtime Active" },
+                            "Version: ${s.modelVersion} • Accelerator: ${s.accelerator}\n" +
+                                "Input: ${s.inputWidth}x${s.inputHeight} ${s.inputType} • " +
+                                "Detection: ${if (isScanning) "Running" else "Paused"}",
                             NeonMint
                         )
-                        ModelStatus.Loading -> Triple("Loading Model...", "Initializing LiteRT CompiledModel", HazardAmber)
+                        ModelStatus.Loading -> Triple(
+                            "Loading Model...",
+                            "Initializing LiteRT CompiledModel runtime",
+                            HazardAmber
+                        )
                         ModelStatus.NotInstalled -> Triple(
                             "No Detection Model Installed",
-                            "Import a real SSD MobileNet or EfficientDet-Lite (.tflite) model below. Detection stays disabled until a real model is loaded.",
+                            "Import a compatible SSD MobileNet or EfficientDet-Lite (.tflite) model below. Detection stays disabled until a valid model is loaded.",
                             HazardAmber
                         )
                         is ModelStatus.Error -> Triple("Initialization Failed", s.message, AlertCrimson)
+                    }
+
+                    val detectionStatusLabel = when {
+                        modelStatus is ModelStatus.Ready && isScanning -> "Detection Status: Active"
+                        modelStatus is ModelStatus.Ready -> "Detection Status: Paused"
+                        modelStatus is ModelStatus.Loading -> "Detection Status: Loading"
+                        else -> "Detection Status: Unavailable"
                     }
 
                     Surface(
@@ -119,7 +135,7 @@ fun ModelManagementScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.Memory, contentDescription = null, tint = accent)
@@ -127,14 +143,44 @@ fun ModelManagementScreen(
                                 Text(statusTitle, style = MaterialTheme.typography.titleMedium, color = accent)
                             }
                             Text(statusDetail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            Button(
-                                onClick = { importModelLauncher.launch(arrayOf("*/*")) },
-                                colors = ButtonDefaults.buttonColors(containerColor = HologramCyan, contentColor = ObsidianBlack),
-                                modifier = Modifier.testTag("import_tflite_button")
+                            Text(
+                                text = detectionStatusLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (modelStatus is ModelStatus.Ready && isScanning) NeonMint else TextPrimary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Filled.AddCircleOutline, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Import .tflite Model")
+                                if (modelStatus is ModelStatus.Ready) {
+                                    Button(
+                                        onClick = { viewModel.toggleScanning(!isScanning) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isScanning) AlertCrimson else NeonMint,
+                                            contentColor = ObsidianBlack
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("toggle_detection_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isScanning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                            contentDescription = null
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isScanning) "Stop Detection" else "Start Detection")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { importModelLauncher.launch(arrayOf("*/*")) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("import_tflite_button")
+                                ) {
+                                    Icon(Icons.Filled.AddCircleOutline, contentDescription = null, tint = HologramCyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import .tflite", color = HologramCyan)
+                                }
                             }
                         }
                     }
@@ -149,9 +195,9 @@ fun ModelManagementScreen(
                             Text("Compatible Model Contract", style = MaterialTheme.typography.titleSmall, color = HologramCyan)
                             Text(
                                 "• Standard 4-tensor SSD MobileNet / EfficientDet-Lite (.tflite FlatBuffer with TFL3 header)\n" +
-                                    "• Input: [1, 300, 300, 3] RGB\n" +
+                                    "• Input: [1, 300, 300, 3] or [1, 320, 320, 3] RGB (UINT8, INT8, or FLOAT32)\n" +
                                     "• Outputs: boxes [1, N, 4], classes [1, N], scores [1, N], count [1]\n" +
-                                    "• You can also bundle models in app/src/main/assets/models/",
+                                    "• Built-in model: app/src/main/assets/models/efficientdet_lite0.tflite (COCO 90-label map)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -182,9 +228,16 @@ fun ModelManagementScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(model.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                                     Text(
-                                        "${model.source} • ${model.sizeBytes / 1024} KB • ${if (model.isValidFlatBuffer) "Valid TFL3" else "Invalid Header"}",
+                                        "${model.source} • ${model.version} • ${model.sizeBytes / 1024} KB",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
+                                    )
+                                    Text(
+                                        "${model.inputWidth}x${model.inputHeight} ${model.inputType} • " +
+                                            "${model.outputCount} outputs • " +
+                                            if (model.isValidFlatBuffer) "Valid TFL3" else "Invalid Header",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = HologramCyan
                                     )
                                 }
                                 if (model.isActive) {

@@ -127,7 +127,14 @@ data class OcrScanResult(
 sealed interface ModelStatus {
     data object NotInstalled : ModelStatus
     data object Loading : ModelStatus
-    data class Ready(val accelerator: String, val inputWidth: Int, val inputHeight: Int) : ModelStatus
+    data class Ready(
+        val accelerator: String,
+        val inputWidth: Int,
+        val inputHeight: Int,
+        val modelName: String = "",
+        val modelVersion: String = "1.0",
+        val inputType: String = "UINT8"
+    ) : ModelStatus
     data class Error(val message: String) : ModelStatus
 }
 
@@ -138,9 +145,13 @@ data class InstalledModelInfo(
     val path: String,
     val source: String,
     val sizeBytes: Long,
-    val inputWidth: Int = 300,
-    val inputHeight: Int = 300,
+    val version: String = "1.0",
+    val inputWidth: Int = 320,
+    val inputHeight: Int = 320,
+    val inputType: String = "UINT8",
+    val outputCount: Int = 4,
     val isQuantized: Boolean = true,
+    val labels: List<String> = emptyList(),
     val isActive: Boolean = false,
     val isValidFlatBuffer: Boolean = false
 )

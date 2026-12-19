@@ -50,7 +50,9 @@ object DetectionPostProcessor {
             if (box.width < 0.01f || box.height < 0.01f) continue
 
             val classIdx = classesFlat[i].toInt()
+            if (classIdx < 0) continue
             val label = CocoLabels.resolveLabel(classIdx, labels)
+            if (CocoLabels.isPlaceholderLabel(label)) continue
             val category = ObjectCategory.fromLabel(label)
             candidates += DetectedObject(
                 label = label,

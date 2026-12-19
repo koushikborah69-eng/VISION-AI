@@ -63,6 +63,9 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    noCompress += "tflite"
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

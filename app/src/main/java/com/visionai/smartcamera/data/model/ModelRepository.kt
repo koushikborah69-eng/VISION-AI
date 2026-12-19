@@ -3,6 +3,7 @@ package com.visionai.smartcamera.data.model
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.visionai.smartcamera.domain.logic.CocoLabels
 import com.visionai.smartcamera.domain.model.InstalledModelInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,6 +19,7 @@ class ModelRepository(private val context: Context) {
 
     suspend fun listModels(activeModelId: String?): List<InstalledModelInfo> = withContext(Dispatchers.IO) {
         val result = mutableListOf<InstalledModelInfo>()
+        val bundledLabels = loadAssetLabels()
 
         // 1. Check bundled assets/models/*.tflite
         val assetFiles = runCatching { context.assets.list("models")?.toList().orEmpty() }
@@ -26,24 +28,53 @@ class ModelRepository(private val context: Context) {
 
         for (assetName in assetFiles) {
             val copiedFile = File(modelsDir, "bundled_$assetName")
-            if (!copiedFile.exists()) {
+            val assetSize = runCatching {
+                context.assets.openFd("models/$assetName").use { it.length }
+            }.getOrDefault(-1L)
+
+            val needsCopy = !copiedFile.exists() ||
+                copiedFile.length() == 0L ||
+                (assetSize > 0L && copiedFile.length() != assetSize)
+
+            if (needsCopy) {
                 runCatching {
+                    val tempFile = File(modelsDir, "bundled_$assetName.tmp")
                     context.assets.open("models/$assetName").use { input ->
-                        FileOutputStream(copiedFile).use { output -> input.copyTo(output) }
+                        FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                    }
+                    if (tempFile.length() > 0L) {
+                        if (copiedFile.exists()) copiedFile.delete()
+                        tempFile.renameTo(copiedFile)
+                    } else {
+                        tempFile.delete()
                     }
                 }
             }
             if (copiedFile.exists()) {
+                val spec = TfliteModelInspector.inspectFile(copiedFile)
+                val labels = spec.embeddedLabels
+                    .takeIf { it.isNotEmpty() }
+                    ?: bundledLabels.takeIf { it.isNotEmpty() }
+                    ?: CocoLabels.EFFICIENTDET_COCO_90_LABELS
+
                 val id = "asset:$assetName"
+                val (displayName, version) = resolveDisplayMetadata(assetName, spec)
                 result += InstalledModelInfo(
                     id = id,
-                    name = assetName.removeSuffix(".tflite").replace('_', ' '),
+                    name = displayName,
                     fileName = assetName,
                     path = copiedFile.absolutePath,
                     source = "Bundled Asset",
                     sizeBytes = copiedFile.length(),
+                    version = version,
+                    inputWidth = spec.inputWidth,
+                    inputHeight = spec.inputHeight,
+                    inputType = spec.inputType,
+                    outputCount = spec.outputCount,
+                    isQuantized = spec.isQuantized,
+                    labels = labels,
                     isActive = activeModelId == id || (activeModelId == null && result.isEmpty()),
-                    isValidFlatBuffer = isValidTfliteFile(copiedFile)
+                    isValidFlatBuffer = spec.isValidFlatBuffer
                 )
             }
         }
@@ -54,16 +85,28 @@ class ModelRepository(private val context: Context) {
             .orEmpty()
 
         for (file in localFiles) {
+            val spec = TfliteModelInspector.inspectFile(file)
+            val labels = spec.embeddedLabels
+                .takeIf { it.isNotEmpty() }
+                ?: CocoLabels.EFFICIENTDET_COCO_90_LABELS
             val id = "local:${file.name}"
+            val (displayName, version) = resolveDisplayMetadata(file.name, spec)
             result += InstalledModelInfo(
                 id = id,
-                name = file.name.removeSuffix(".tflite").replace('_', ' '),
+                name = displayName,
                 fileName = file.name,
                 path = file.absolutePath,
                 source = "Imported Local Model",
                 sizeBytes = file.length(),
+                version = version,
+                inputWidth = spec.inputWidth,
+                inputHeight = spec.inputHeight,
+                inputType = spec.inputType,
+                outputCount = spec.outputCount,
+                isQuantized = spec.isQuantized,
+                labels = labels,
                 isActive = activeModelId == id || (activeModelId == null && result.isEmpty()),
-                isValidFlatBuffer = isValidTfliteFile(file)
+                isValidFlatBuffer = spec.isValidFlatBuffer
             )
         }
 
@@ -84,19 +127,28 @@ class ModelRepository(private val context: Context) {
                 }
             } ?: error("Unable to open selected model file.")
 
-            if (!isValidTfliteFile(targetFile)) {
+            val spec = TfliteModelInspector.inspectFile(targetFile)
+            if (!spec.isValidFlatBuffer) {
                 targetFile.delete()
                 error("Invalid .tflite FlatBuffer file (missing TFL3 header).")
             }
 
             val id = "local:${targetFile.name}"
+            val (displayName, version) = resolveDisplayMetadata(targetFile.name, spec)
             InstalledModelInfo(
                 id = id,
-                name = targetFile.name.removeSuffix(".tflite").replace('_', ' '),
+                name = displayName,
                 fileName = targetFile.name,
                 path = targetFile.absolutePath,
                 source = "Imported Local Model",
                 sizeBytes = targetFile.length(),
+                version = version,
+                inputWidth = spec.inputWidth,
+                inputHeight = spec.inputHeight,
+                inputType = spec.inputType,
+                outputCount = spec.outputCount,
+                isQuantized = spec.isQuantized,
+                labels = spec.embeddedLabels.ifEmpty { CocoLabels.EFFICIENTDET_COCO_90_LABELS },
                 isActive = true,
                 isValidFlatBuffer = true
             )
@@ -109,15 +161,29 @@ class ModelRepository(private val context: Context) {
         file.exists() && file.delete()
     }
 
-    fun isValidTfliteFile(file: File): Boolean {
-        if (!file.exists() || file.length() < 16L) return false
-        return runCatching {
-            file.inputStream().use { stream ->
-                val header = ByteArray(8)
-                val read = stream.read(header)
-                read == 8 && isValidTfliteHeader(header)
-            }
-        }.getOrDefault(false)
+    fun isValidTfliteFile(file: File): Boolean = TfliteModelInspector.inspectFile(file).isValidFlatBuffer
+
+    private fun loadAssetLabels(): List<String> {
+        val candidates = listOf("models/labelmap.txt", "models/labels.txt")
+        for (assetPath in candidates) {
+            val loaded = runCatching {
+                context.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.readLines().map { it.trim() }
+                }
+            }.getOrNull()
+            if (!loaded.isNullOrEmpty()) return loaded
+        }
+        return emptyList()
+    }
+
+    private fun resolveDisplayMetadata(fileName: String, spec: TfliteModelSpec): Pair<String, String> {
+        return if (fileName.equals("efficientdet_lite0.tflite", ignoreCase = true)) {
+            "EfficientDet-Lite0 (COCO)" to "v1.0 • Apache 2.0"
+        } else {
+            val prettyName = fileName.removeSuffix(".tflite").replace('_', ' ')
+            val version = spec.description.takeIf { it.isNotBlank() }?.take(32) ?: "Custom"
+            prettyName to version
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -131,12 +197,7 @@ class ModelRepository(private val context: Context) {
     }
 
     companion object {
-        fun isValidTfliteHeader(headerBytes: ByteArray): Boolean {
-            if (headerBytes.size < 8) return false
-            return headerBytes[4] == 'T'.code.toByte() &&
-                headerBytes[5] == 'F'.code.toByte() &&
-                headerBytes[6] == 'L'.code.toByte() &&
-                headerBytes[7] == '3'.code.toByte()
-        }
+        fun isValidTfliteHeader(headerBytes: ByteArray): Boolean =
+            TfliteModelInspector.isValidTfliteHeader(headerBytes)
     }
 }

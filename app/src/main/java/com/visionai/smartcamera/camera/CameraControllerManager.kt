@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Size
 import android.view.MotionEvent
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -17,6 +18,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.MediaStoreOutputOptions
@@ -123,9 +126,19 @@ class CameraControllerManager(
                     .build()
                 val vidCapture = VideoCapture.withOutput(recorder)
 
+                val analysisResolution = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(640, 480),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setResolutionSelector(analysisResolution)
                     .build()
                     .apply {
                         setAnalyzer(analysisExecutor) { imageProxy ->
@@ -203,6 +216,10 @@ class CameraControllerManager(
         }
     }
 
+    /**
+     * Rotates the analysis frame upright and mirrors front-camera frames horizontally
+     * so normalized detection boxes already align with PreviewView's mirrored selfie feed.
+     */
     private fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Int, mirror: Boolean): Bitmap {
         if (rotationDegrees == 0 && !mirror) return bitmap
         val matrix = Matrix().apply {

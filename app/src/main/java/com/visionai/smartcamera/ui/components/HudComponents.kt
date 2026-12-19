@@ -58,6 +58,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionai.smartcamera.R
+import com.visionai.smartcamera.domain.logic.CoordinateMapper
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.ObjectCategory
 import com.visionai.smartcamera.domain.model.TrackedObject
@@ -79,6 +80,8 @@ fun HolographicScannerOverlay(
     tracks: List<TrackedObject>,
     isScanning: Boolean,
     showHudGrid: Boolean,
+    frameWidth: Int = 0,
+    frameHeight: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
@@ -136,10 +139,18 @@ fun HolographicScannerOverlay(
         )
 
         tracks.forEach { track ->
-            val left = track.boundingBox.left * w
-            val top = track.boundingBox.top * h
-            val right = track.boundingBox.right * w
-            val bottom = track.boundingBox.bottom * h
+            val mapped = CoordinateMapper.mapFillCenterBox(
+                box = track.boundingBox,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                viewWidth = w,
+                viewHeight = h,
+                mirrorHorizontally = false // Analysis bitmap is already mirrored for front camera
+            )
+            val left = mapped.left
+            val top = mapped.top
+            val right = mapped.right
+            val bottom = mapped.bottom
             val boxW = (right - left).coerceAtLeast(12f)
             val boxH = (bottom - top).coerceAtLeast(12f)
 
@@ -186,16 +197,17 @@ fun HolographicScannerOverlay(
             val pillW = measured.size.width + padH * 2
             val pillH = measured.size.height + padV * 2
             val pillTop = (top - pillH - 2.dp.toPx()).coerceAtLeast(4.dp.toPx())
+            val pillLeft = left.coerceIn(4.dp.toPx(), (w - pillW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
 
             drawRoundRect(
                 color = boxColor,
-                topLeft = Offset(left, pillTop),
+                topLeft = Offset(pillLeft, pillTop),
                 size = Size(pillW, pillH),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx())
             )
             drawText(
                 textLayoutResult = measured,
-                topLeft = Offset(left + padH, pillTop + padV)
+                topLeft = Offset(pillLeft + padH, pillTop + padV)
             )
         }
     }

@@ -50,8 +50,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "VisionViewModel"
 
@@ -128,6 +130,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val _measuredFps = MutableStateFlow(0f)
     val measuredFps: StateFlow<Float> = _measuredFps.asStateFlow()
 
+    private val _analysisFrameSize = MutableStateFlow(0 to 0)
+    val analysisFrameSize: StateFlow<Pair<Int, Int>> = _analysisFrameSize.asStateFlow()
+
     private val _ocrResult = MutableStateFlow<OcrScanResult?>(null)
     val ocrResult: StateFlow<OcrScanResult?> = _ocrResult.asStateFlow()
 
@@ -152,7 +157,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val _navCommands = MutableSharedFlow<NavigationCommand>(extraBufferCapacity = 4)
     val navCommands: SharedFlow<NavigationCommand> = _navCommands.asSharedFlow()
 
-    @Volatile
+    private val frameLock = Any()
+    private val isProcessingFrame = AtomicBoolean(false)
     private var latestFrameBitmap: Bitmap? = null
     @Volatile
     private var latestFrameRotation: Int = 0
@@ -164,9 +170,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             combine(settingsRepository.activeModelId, appSettings) { modelId, settings ->
                 cameraManager.targetInferenceFps = settings.inferenceFps
                 modelId to settings.useGpuAcceleration
-            }.collect { (modelId, useGpu) ->
-                refreshAndLoadModels(modelId, useGpu)
             }
+                .distinctUntilChanged()
+                .collect { (modelId, useGpu) ->
+                    refreshAndLoadModels(modelId, useGpu)
+                }
         }
         refreshGallery()
         setupCameraFrameCallback()
@@ -174,22 +182,33 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun setupCameraFrameCallback() {
         cameraManager.onFrameAvailable = { bitmap, rotation, timestampMs ->
-            val prevTick = lastFrameTickMs
-            if (prevTick > 0L && timestampMs > prevTick) {
-                val instantFps = 1000f / (timestampMs - prevTick)
-                _measuredFps.value = (_measuredFps.value * 0.7f) + (instantFps * 0.3f)
-            }
-            lastFrameTickMs = timestampMs
+            if (!isProcessingFrame.compareAndSet(false, true)) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            } else {
+                val prevTick = lastFrameTickMs
+                if (prevTick > 0L && timestampMs > prevTick) {
+                    val instantFps = 1000f / (timestampMs - prevTick)
+                    _measuredFps.value = (_measuredFps.value * 0.7f) + (instantFps * 0.3f)
+                }
+                lastFrameTickMs = timestampMs
 
-            val oldBitmap = latestFrameBitmap
-            latestFrameBitmap = bitmap
-            latestFrameRotation = rotation
-            if (oldBitmap != null && oldBitmap !== bitmap && !oldBitmap.isRecycled) {
-                oldBitmap.recycle()
-            }
+                synchronized(frameLock) {
+                    val oldBitmap = latestFrameBitmap
+                    latestFrameBitmap = bitmap
+                    latestFrameRotation = rotation
+                    if (oldBitmap != null && oldBitmap !== bitmap && !oldBitmap.isRecycled) {
+                        oldBitmap.recycle()
+                    }
+                }
+                _analysisFrameSize.value = bitmap.width to bitmap.height
 
-            viewModelScope.launch {
-                processFrame(bitmap, rotation, timestampMs)
+                viewModelScope.launch {
+                    try {
+                        processFrame(bitmap, rotation, timestampMs)
+                    } finally {
+                        isProcessingFrame.set(false)
+                    }
+                }
             }
         }
     }
@@ -266,7 +285,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 modelPath = active.path,
                 preferGpu = useGpu,
                 targetInputWidth = active.inputWidth,
-                targetInputHeight = active.inputHeight
+                targetInputHeight = active.inputHeight,
+                targetInputType = active.inputType,
+                labels = active.labels,
+                modelName = active.name,
+                modelVersion = active.version
             )
         }
     }
@@ -383,14 +406,24 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun scanLatestFrameOcr() {
-        val frame = latestFrameBitmap
-        if (frame == null || frame.isRecycled) {
+        val snapshot = copyLatestFrameBitmap()
+        if (snapshot == null) {
             _statusToast.value = "No live camera frame available yet. Point camera or pick a photo."
             return
         }
         viewModelScope.launch {
-            runOcrOnBitmap(frame, 0)
+            try {
+                runOcrOnBitmap(snapshot, 0)
+            } finally {
+                if (!snapshot.isRecycled) snapshot.recycle()
+            }
         }
+    }
+
+    private fun copyLatestFrameBitmap(): Bitmap? = synchronized(frameLock) {
+        val current = latestFrameBitmap ?: return@synchronized null
+        if (current.isRecycled) return@synchronized null
+        runCatching { current.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
     }
 
     fun scanPhotoUriOcr(uri: Uri) {
@@ -516,16 +549,21 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun requestCloudSceneDescription() {
         viewModelScope.launch {
-            val res = cloudAiRepository.describeScene(
-                context = appContext,
-                optIn = privacySettings.value.cloudAiOptIn,
-                sceneAnalysis = _sceneAnalysis.value,
-                frameBitmap = latestFrameBitmap
-            )
-            _cloudAiMessage.value = when (res) {
-                is CloudAiResult.Available -> res.responseText
-                is CloudAiResult.Disabled -> res.reason
-                is CloudAiResult.Error -> res.message
+            val snapshot = copyLatestFrameBitmap()
+            try {
+                val res = cloudAiRepository.describeScene(
+                    context = appContext,
+                    optIn = privacySettings.value.cloudAiOptIn,
+                    sceneAnalysis = _sceneAnalysis.value,
+                    frameBitmap = snapshot
+                )
+                _cloudAiMessage.value = when (res) {
+                    is CloudAiResult.Available -> res.responseText
+                    is CloudAiResult.Disabled -> res.reason
+                    is CloudAiResult.Error -> res.message
+                }
+            } finally {
+                if (snapshot != null && !snapshot.isRecycled) snapshot.recycle()
             }
         }
     }
@@ -596,7 +634,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         voiceAssistant.shutdown()
         ocrEngine.close()
         objectDetector.shutdown()
-        latestFrameBitmap?.let { if (!it.isRecycled) it.recycle() }
-        latestFrameBitmap = null
+        synchronized(frameLock) {
+            if (!isProcessingFrame.get()) {
+                latestFrameBitmap?.let { if (!it.isRecycled) it.recycle() }
+            }
+            latestFrameBitmap = null
+        }
     }
 }

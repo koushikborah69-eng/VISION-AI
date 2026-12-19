@@ -78,6 +78,7 @@ fun DashcamScreen(
     val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val analysisFrameSize by viewModel.analysisFrameSize.collectAsStateWithLifecycle()
 
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
@@ -140,7 +141,9 @@ fun DashcamScreen(
                 HolographicScannerOverlay(
                     tracks = trackedObjects,
                     isScanning = true,
-                    showHudGrid = appSettings.hudGridEnabled
+                    showHudGrid = appSettings.hudGridEnabled,
+                    frameWidth = analysisFrameSize.first,
+                    frameHeight = analysisFrameSize.second
                 )
 
                 if (hazards.isNotEmpty()) {

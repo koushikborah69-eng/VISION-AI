@@ -137,6 +137,7 @@ fun MainCameraScreen(
     val isScanning by viewModel.isScanningEnabled.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
+    val analysisFrameSize by viewModel.analysisFrameSize.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
 
@@ -213,7 +214,9 @@ fun MainCameraScreen(
         HolographicScannerOverlay(
             tracks = trackedObjects,
             isScanning = isScanning,
-            showHudGrid = appSettings.hudGridEnabled
+            showHudGrid = appSettings.hudGridEnabled,
+            frameWidth = analysisFrameSize.first,
+            frameHeight = analysisFrameSize.second
         )
 
         // Top HUD Controls
