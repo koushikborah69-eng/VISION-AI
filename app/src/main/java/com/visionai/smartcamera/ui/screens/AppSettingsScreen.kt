@@ -234,7 +234,7 @@ fun AppSettingsScreen(
                     Column {
                         SettingsNavRow(
                             title = "AI Voice Settings",
-                            subtitle = "Hindi TTS, cooldowns, and voice commands",
+                            subtitle = "Deep JARVIS Male, Hindi TTS, engine & commands",
                             icon = Icons.Filled.RecordVoiceOver,
                             onClick = onOpenVoiceSettings,
                             testTag = "nav_voice_settings"

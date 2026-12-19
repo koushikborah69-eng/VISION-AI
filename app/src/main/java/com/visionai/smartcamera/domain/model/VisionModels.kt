@@ -294,12 +294,18 @@ data class VoiceSettings(
     val autoAnnounceScene: Boolean = false,
     val announcementCooldownSec: Int = 8,
     val voiceCommandsEnabled: Boolean = false,
-    val speechRate: Float = 1.0f,
+    val speechRate: Float = 0.92f,
     val preferHindiLanguage: Boolean = true,
     val vehicleCooldownSec: Int = 6,
     val pedestrianCooldownSec: Int = 5,
     val signCooldownSec: Int = 12,
-    val urgentRoadInterruptsOcr: Boolean = true
+    val urgentRoadInterruptsOcr: Boolean = true,
+    val voiceProfile: com.visionai.smartcamera.data.voice.VoiceProfile =
+        com.visionai.smartcamera.data.voice.VoiceProfile.DEEP_JARVIS_MALE,
+    val voicePitch: Float = 0.78f,
+    val roboticCharacterEnabled: Boolean = true,
+    val preferredVoiceName: String = "",
+    val preferredEnginePackage: String = ""
 )
 
 data class PrivacySettings(

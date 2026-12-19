@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.visionai.smartcamera.data.memory.MemorySettings
+import com.visionai.smartcamera.data.voice.VoiceProfile
 import com.visionai.smartcamera.domain.model.AppSettings
 import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.HudMode
@@ -51,6 +52,11 @@ class SettingsRepository(private val context: Context) {
         val PEDESTRIAN_COOLDOWN_SEC = intPreferencesKey("pedestrian_cooldown_sec")
         val SIGN_COOLDOWN_SEC = intPreferencesKey("sign_cooldown_sec")
         val URGENT_INTERRUPTS_OCR = booleanPreferencesKey("urgent_interrupts_ocr")
+        val VOICE_PROFILE = stringPreferencesKey("voice_profile")
+        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val ROBOTIC_CHARACTER = booleanPreferencesKey("robotic_character_enabled")
+        val PREFERRED_VOICE_NAME = stringPreferencesKey("preferred_voice_name")
+        val PREFERRED_ENGINE_PACKAGE = stringPreferencesKey("preferred_engine_package")
 
         val CLOUD_AI_OPT_IN = booleanPreferencesKey("cloud_ai_opt_in")
         val SAVE_TELEMETRY_OVERLAYS = booleanPreferencesKey("save_telemetry_overlays")
@@ -100,18 +106,28 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    private fun readVoiceSettings(prefs: Preferences): VoiceSettings = VoiceSettings(
-        ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
-        autoAnnounceScene = prefs[Keys.AUTO_ANNOUNCE] ?: false,
-        announcementCooldownSec = prefs[Keys.COOLDOWN_SEC] ?: 8,
-        voiceCommandsEnabled = prefs[Keys.VOICE_COMMANDS] ?: false,
-        speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
-        preferHindiLanguage = prefs[Keys.PREFER_HINDI] ?: true,
-        vehicleCooldownSec = prefs[Keys.VEHICLE_COOLDOWN_SEC] ?: 6,
-        pedestrianCooldownSec = prefs[Keys.PEDESTRIAN_COOLDOWN_SEC] ?: 5,
-        signCooldownSec = prefs[Keys.SIGN_COOLDOWN_SEC] ?: 12,
-        urgentRoadInterruptsOcr = prefs[Keys.URGENT_INTERRUPTS_OCR] ?: true
-    )
+    private fun readVoiceSettings(prefs: Preferences): VoiceSettings {
+        val profileName = prefs[Keys.VOICE_PROFILE]
+        val profile = VoiceProfile.entries.firstOrNull { it.name == profileName }
+            ?: VoiceProfile.DEEP_JARVIS_MALE
+        return VoiceSettings(
+            ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
+            autoAnnounceScene = prefs[Keys.AUTO_ANNOUNCE] ?: false,
+            announcementCooldownSec = prefs[Keys.COOLDOWN_SEC] ?: 8,
+            voiceCommandsEnabled = prefs[Keys.VOICE_COMMANDS] ?: false,
+            speechRate = prefs[Keys.SPEECH_RATE] ?: profile.defaultRate,
+            preferHindiLanguage = prefs[Keys.PREFER_HINDI] ?: true,
+            vehicleCooldownSec = prefs[Keys.VEHICLE_COOLDOWN_SEC] ?: 6,
+            pedestrianCooldownSec = prefs[Keys.PEDESTRIAN_COOLDOWN_SEC] ?: 5,
+            signCooldownSec = prefs[Keys.SIGN_COOLDOWN_SEC] ?: 12,
+            urgentRoadInterruptsOcr = prefs[Keys.URGENT_INTERRUPTS_OCR] ?: true,
+            voiceProfile = profile,
+            voicePitch = prefs[Keys.VOICE_PITCH] ?: profile.defaultPitch,
+            roboticCharacterEnabled = prefs[Keys.ROBOTIC_CHARACTER] ?: profile.wantsSubtleDsp,
+            preferredVoiceName = prefs[Keys.PREFERRED_VOICE_NAME] ?: "",
+            preferredEnginePackage = prefs[Keys.PREFERRED_ENGINE_PACKAGE] ?: ""
+        )
+    }
 
     val appSettings: Flow<AppSettings> = context.visionDataStore.data.map(::readAppSettings)
 
@@ -199,6 +215,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PEDESTRIAN_COOLDOWN_SEC] = next.pedestrianCooldownSec.coerceIn(2, 60)
             prefs[Keys.SIGN_COOLDOWN_SEC] = next.signCooldownSec.coerceIn(3, 90)
             prefs[Keys.URGENT_INTERRUPTS_OCR] = next.urgentRoadInterruptsOcr
+            prefs[Keys.VOICE_PROFILE] = next.voiceProfile.name
+            prefs[Keys.VOICE_PITCH] = next.voicePitch.coerceIn(0.60f, 1.25f)
+            prefs[Keys.ROBOTIC_CHARACTER] = next.roboticCharacterEnabled
+            prefs[Keys.PREFERRED_VOICE_NAME] = next.preferredVoiceName
+            prefs[Keys.PREFERRED_ENGINE_PACKAGE] = next.preferredEnginePackage
         }
     }
 

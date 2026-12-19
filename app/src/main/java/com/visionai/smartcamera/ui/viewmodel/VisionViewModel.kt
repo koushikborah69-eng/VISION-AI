@@ -30,6 +30,7 @@ import com.visionai.smartcamera.data.ocr.MlKitOcrEngine
 import com.visionai.smartcamera.data.preferences.SettingsRepository
 import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
+import com.visionai.smartcamera.data.voice.VoiceProfile
 import com.visionai.smartcamera.domain.logic.AlertPriority
 import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
 import com.visionai.smartcamera.domain.logic.CameraMotionEstimator
@@ -326,6 +327,20 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 .distinctUntilChanged()
                 .collect { (modelId, useGpu) ->
                     refreshAndLoadModels(modelId, useGpu)
+                }
+        }
+        viewModelScope.launch {
+            voiceSettings
+                .collect { vs ->
+                    voiceAssistant.applyConfiguration(
+                        profile = vs.voiceProfile,
+                        pitch = vs.voicePitch,
+                        speechRate = vs.speechRate,
+                        roboticCharacterEnabled = vs.roboticCharacterEnabled,
+                        preferHindi = vs.preferHindiLanguage,
+                        preferredVoiceName = vs.preferredVoiceName,
+                        preferredEnginePackage = vs.preferredEnginePackage
+                    )
                 }
         }
         refreshGallery()
@@ -984,12 +999,48 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun testHindiVoice() {
         voiceAssistant.speakAlert(
-            text = "आगे 24 मीटर पर ट्रक है। विज़न एआई हिंदी आवाज़ तैयार है।",
+            text = "नमस्ते। विज़न एआई ऑनलाइन है। आगे 24 मीटर पर ट्रक है। सभी सिस्टम सामान्य हैं।",
             priority = AlertPriority.URGENT_ROAD,
             speechRate = voiceSettings.value.speechRate,
             preferHindi = true
         )
     }
+
+    fun selectVoiceProfile(profile: VoiceProfile) {
+        viewModelScope.launch {
+            settingsRepository.updateVoiceSettings { current ->
+                val clearOverride = current.voiceProfile.wantsMale != profile.wantsMale
+                current.copy(
+                    voiceProfile = profile,
+                    voicePitch = profile.defaultPitch,
+                    speechRate = profile.defaultRate,
+                    roboticCharacterEnabled = profile.wantsSubtleDsp,
+                    preferredVoiceName = if (clearOverride) "" else current.preferredVoiceName
+                )
+            }
+        }
+    }
+
+    fun selectPreferredTtsVoice(voiceName: String) {
+        viewModelScope.launch {
+            settingsRepository.updateVoiceSettings { it.copy(preferredVoiceName = voiceName) }
+        }
+    }
+
+    fun selectTtsEngine(enginePackage: String) {
+        viewModelScope.launch {
+            settingsRepository.updateVoiceSettings {
+                it.copy(
+                    preferredEnginePackage = enginePackage,
+                    preferredVoiceName = ""
+                )
+            }
+        }
+    }
+
+    fun createInstallTtsDataIntent(): Intent = voiceAssistant.createInstallVoiceDataIntent()
+
+    fun createTtsSettingsIntent(): Intent = voiceAssistant.createTtsSettingsIntent()
 
     fun startVoiceCommandListening(
         onSwitchCameraRequested: () -> Unit
