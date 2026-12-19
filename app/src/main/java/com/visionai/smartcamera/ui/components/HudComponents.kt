@@ -130,6 +130,7 @@ fun HolographicScannerOverlay(
     isCalibrated: Boolean = false,
     showLaneGuides: Boolean = true,
     hoodMaskRatio: Float = 0f,
+    showCalibrationGuides: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
@@ -155,9 +156,9 @@ fun HolographicScannerOverlay(
         val w = size.width
         val h = size.height
 
-        // Show subtle rule-of-thirds & lane perspective guides ONLY when calibrated
-        if (showHudGrid && isCalibrated) {
-            val gridColor = HologramCyan.copy(alpha = 0.12f)
+        // Hide all grid, lane, horizon, and hood guide lines unless calibration mode is explicitly open
+        if (showCalibrationGuides && showHudGrid) {
+            val gridColor = HologramCyan.copy(alpha = 0.14f)
             drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = 1.dp.toPx())
@@ -165,7 +166,7 @@ fun HolographicScannerOverlay(
         }
 
         val horizonY = (horizonState.horizonYRatio.coerceIn(0.28f, 0.72f)) * h
-        if (isCalibrated && showLaneGuides) {
+        if (showCalibrationGuides && showLaneGuides) {
             val laneColor = HologramCyan.copy(alpha = 0.28f)
             val laneDash = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
             val vanishX = w * 0.5f
@@ -173,9 +174,9 @@ fun HolographicScannerOverlay(
             drawLine(laneColor, Offset(vanishX + w * 0.04f, horizonY), Offset(w * 0.86f, h * 0.96f), 1.5.dp.toPx(), pathEffect = laneDash)
         }
 
-        // Stabilized IMU horizon lock line
-        if (horizonState.isSensorActive || isCalibrated) {
-            val hColor = if (horizonState.isLocked) NeonMint.copy(alpha = 0.65f) else HazardAmber.copy(alpha = 0.45f)
+        // Stabilized IMU horizon lock line (visible only when calibration mode is open)
+        if (showCalibrationGuides && (horizonState.isSensorActive || isCalibrated)) {
+            val hColor = if (horizonState.isLocked) NeonMint.copy(alpha = 0.72f) else HologramCyan.copy(alpha = 0.55f)
             val hDash = if (horizonState.isLocked) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
             rotate(degrees = -horizonState.rollDeg.coerceIn(-25f, 25f), pivot = Offset(w * 0.5f, horizonY)) {
                 drawLine(
@@ -200,8 +201,8 @@ fun HolographicScannerOverlay(
             }
         }
 
-        // Hood / ROI mask band
-        if (hoodMaskRatio > 0.01f) {
+        // Hood / ROI mask band (visible only when calibration mode is open)
+        if (showCalibrationGuides && hoodMaskRatio > 0.01f) {
             val maskTop = h * (1f - hoodMaskRatio.coerceIn(0f, 0.35f))
             drawRect(
                 color = ObsidianBlack.copy(alpha = 0.42f),
@@ -209,7 +210,7 @@ fun HolographicScannerOverlay(
                 size = Size(w, h - maskTop)
             )
             drawLine(
-                color = HazardAmber.copy(alpha = 0.55f),
+                color = HologramCyan.copy(alpha = 0.55f),
                 start = Offset(0f, maskTop),
                 end = Offset(w, maskTop),
                 strokeWidth = 1.dp.toPx(),
@@ -240,28 +241,30 @@ fun HolographicScannerOverlay(
             )
         }
 
-        val labelStyle = TextStyle(
-            color = ObsidianBlack,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 14.sp
-        )
-
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-        val borderWidth = 2.5.dp.toPx()
-        val shadowWidth = 5.dp.toPx()
-        val cornerStrokePx = 4.dp.toPx()
-        val cornerShadowPx = 6.5.dp.toPx()
+        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+        val borderWidth = 1.6.dp.toPx()
+        val shadowWidth = 3.2.dp.toPx()
+        val cornerStrokePx = 2.8.dp.toPx()
+        val cornerShadowPx = 4.6.dp.toPx()
         val padH = 8.dp.toPx()
         val padV = 4.dp.toPx()
-        val pillCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+        val pillCorner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
         val marginPx = 6.dp.toPx()
         val gapPx = 4.dp.toPx()
         val occupiedLabels = mutableListOf<LabelPlacement>()
 
-        val sortedTracks = tracks.sortedByDescending { it.confidence }
+        // Prioritize humans & road vehicles, then nearest distance, then highest confidence
+        val sortedTracks = tracks.sortedWith(
+            compareByDescending<TrackedObject> {
+                it.category == ObjectCategory.HUMAN || it.category.isVehicle
+            }.thenBy {
+                telemetryById[it.trackId]?.estimatedDistanceMeters ?: Float.MAX_VALUE
+            }.thenByDescending {
+                it.confidence
+            }
+        )
 
-        // Pass 1: Draw all visible bounding boxes so labels always render cleanly on top.
+        // Pass 1: Draw all visible bounding boxes cleanly with thin crisp borders.
         val visibleItems = sortedTracks.mapNotNull { track ->
             val mapped = CoordinateMapper.mapFillCenterBox(
                 box = track.boundingBox,
@@ -274,79 +277,109 @@ fun HolographicScannerOverlay(
             if (!mapped.isVisible) null else track to mapped
         }
 
-        for ((track, mapped) in visibleItems) {
+        for ((index, item) in visibleItems.withIndex()) {
+            val (track, mapped) = item
             val left = mapped.left
             val top = mapped.top
             val right = mapped.right
             val bottom = mapped.bottom
             val boxW = mapped.width
             val boxH = mapped.height
-            val boxColor = detectionOverlayColor(track.category)
-            val borderAlpha = if (track.isCoasted) 0.70f else 1.0f
+            val baseColor = detectionOverlayColor(track.category)
+            val isPrimary = index < 3
+            val borderAlpha = when {
+                track.isCoasted -> 0.55f
+                isPrimary -> 0.95f
+                else -> 0.55f
+            }
             val borderStyle = if (track.isCoasted) {
                 Stroke(width = borderWidth, pathEffect = dashEffect)
             } else {
-                Stroke(width = borderWidth)
+                Stroke(width = if (isPrimary) borderWidth else 1.2.dp.toPx())
             }
 
-            // Subtle translucent tint for instant figure-ground separation
+            // Very subtle tint so camera view stays clear and uncluttered
             drawRect(
-                color = boxColor.copy(alpha = if (track.isCoasted) 0.06f else 0.12f),
+                color = baseColor.copy(alpha = if (track.isCoasted) 0.03f else if (isPrimary) 0.06f else 0.03f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH)
             )
-            // Dark contrast halo so colored box stays readable over bright backgrounds
+            if (isPrimary) {
+                // Subtle dark halo for crisp contrast over bright street scenes
+                drawRect(
+                    color = Color.Black.copy(alpha = if (track.isCoasted) 0.30f else 0.52f),
+                    topLeft = Offset(left, top),
+                    size = Size(boxW, boxH),
+                    style = Stroke(width = shadowWidth)
+                )
+            }
             drawRect(
-                color = Color.Black.copy(alpha = if (track.isCoasted) 0.45f else 0.70f),
-                topLeft = Offset(left, top),
-                size = Size(boxW, boxH),
-                style = Stroke(width = shadowWidth)
-            )
-            // Crisp category-colored box border (dashed briefly while coasting across a dropped frame)
-            drawRect(
-                color = boxColor.copy(alpha = borderAlpha),
+                color = baseColor.copy(alpha = borderAlpha),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
                 style = borderStyle
             )
 
-            // High-visibility corner brackets
-            val cornerLen = minOf(22.dp.toPx(), boxW * 0.28f, boxH * 0.28f)
-            if (cornerLen >= 4f) {
-                val shadowColor = Color.Black.copy(alpha = 0.78f)
-                // Shadow corners
-                drawLine(shadowColor, Offset(left, top), Offset(left + cornerLen, top), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(left, top), Offset(left, top + cornerLen), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(right, top), Offset(right - cornerLen, top), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(right, top), Offset(right, top + cornerLen), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
-                drawLine(shadowColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
+            // Crisp slim corner brackets for the top 3 prioritized objects
+            if (isPrimary) {
+                val cornerLen = minOf(18.dp.toPx(), boxW * 0.24f, boxH * 0.24f)
+                if (cornerLen >= 4f) {
+                    val shadowColor = Color.Black.copy(alpha = 0.65f)
+                    drawLine(shadowColor, Offset(left, top), Offset(left + cornerLen, top), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(left, top), Offset(left, top + cornerLen), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(right, top), Offset(right - cornerLen, top), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(right, top), Offset(right, top + cornerLen), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
+                    drawLine(shadowColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
 
-                // Foreground cyan/green corners
-                drawLine(boxColor, Offset(left, top), Offset(left + cornerLen, top), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(left, top), Offset(left, top + cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(right, top), Offset(right - cornerLen, top), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(right, top), Offset(right, top + cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
-                drawLine(boxColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(left, top), Offset(left + cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(left, top), Offset(left, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(right, top), Offset(right - cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(right, top), Offset(right, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                    drawLine(baseColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                }
             }
         }
 
-        // Pass 2: Draw crisp single-line telemetry tags above each box
-        // e.g. [#1 TRUCK • 24m • 48 km/h] or [#8 SIGN • 31m • 0 km/h] or [#3 CAR • UNCALIBRATED]
+        // Pass 2: Draw dark translucent telemetry pills ONLY for top 3 nearest/highest-priority objects;
+        // render compact dots/markers for remaining objects so the HUD stays clean and overlap-free.
         val compactTagStyle = TextStyle(
-            color = ObsidianBlack,
+            color = TextPrimary,
             fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.5.sp
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp
         )
+        val dotRadius = 4.dp.toPx()
+        val dotRingRadius = 5.5.dp.toPx()
+        val thinBorderPx = 1.dp.toPx()
 
-        for ((track, mapped) in visibleItems) {
+        for ((index, item) in visibleItems.withIndex()) {
+            val (track, mapped) = item
             val boxColor = detectionOverlayColor(track.category)
+
+            if (index >= 3) {
+                val dotCenter = Offset(
+                    x = ((mapped.left + mapped.right) * 0.5f).coerceIn(marginPx, w - marginPx),
+                    y = mapped.top.coerceIn(safeTopPx + marginPx, h - safeBottomPx - marginPx)
+                )
+                drawCircle(
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    radius = dotRingRadius,
+                    center = dotCenter
+                )
+                drawCircle(
+                    color = boxColor.copy(alpha = 0.90f),
+                    radius = dotRadius,
+                    center = dotCenter
+                )
+                continue
+            }
+
             val telemetry = telemetryById[track.trackId]
             val shortName = if (track.category == ObjectCategory.TRAFFIC_SIGN) {
                 when (track.label.lowercase()) {
@@ -358,25 +391,22 @@ fun HolographicScannerOverlay(
             } else {
                 track.label.uppercase()
             }
-            val needsCalibration = telemetry?.speedReliability == SpeedReliability.UNCALIBRATED
+            val distPart = telemetry?.estimatedDistanceMeters?.let { dist ->
+                if (dist < 10f) {
+                    " • ${String.format(java.util.Locale.US, "%.1f", dist)}m"
+                } else {
+                    " • ${dist.toInt()}m"
+                }
+            }.orEmpty()
             val singleLineTag = when {
                 telemetry == null -> "#${track.trackId} $shortName • ${(track.confidence * 100f).toInt()}%"
-                needsCalibration -> "#${track.trackId} $shortName • UNCALIBRATED"
                 telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null -> {
-                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
                     "#${track.trackId} $shortName$distPart • ${telemetry.estimatedSpeedKmh.toInt()} km/h"
                 }
-                telemetry.speedReliability == SpeedReliability.ACQUIRING -> {
-                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
-                    "#${track.trackId} $shortName$distPart • ACQ..."
-                }
-                else -> {
-                    val distPart = telemetry.estimatedDistanceMeters?.let { " • ${it.toInt()}m" }.orEmpty()
-                    "#${track.trackId} $shortName$distPart • ${(track.confidence * 100f).toInt()}%"
-                }
+                else -> "#${track.trackId} $shortName$distPart • -- km/h"
             }
 
-            val pillFillColor = if (needsCalibration) HazardAmber else boxColor
+            val pillBorderColor = if (track.category == ObjectCategory.HUMAN) NeonMint else boxColor
             val tagMeasured = textMeasurer.measure(singleLineTag, style = compactTagStyle, maxLines = 1)
             val pillW = tagMeasured.size.width + padH * 1.6f
             val pillH = tagMeasured.size.height + padV * 1.4f
@@ -395,17 +425,19 @@ fun HolographicScannerOverlay(
             )
             occupiedLabels += placement
 
+            // Dark translucent pill (alpha ~0.75) with crisp thin accent border
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.85f),
-                topLeft = Offset(placement.left - 1.dp.toPx(), placement.top - 1.dp.toPx()),
-                size = Size(pillW + 2.dp.toPx(), pillH + 2.dp.toPx()),
-                cornerRadius = pillCorner
-            )
-            drawRoundRect(
-                color = pillFillColor,
+                color = ObsidianBlack.copy(alpha = 0.76f),
                 topLeft = Offset(placement.left, placement.top),
                 size = Size(pillW, pillH),
                 cornerRadius = pillCorner
+            )
+            drawRoundRect(
+                color = pillBorderColor.copy(alpha = 0.90f),
+                topLeft = Offset(placement.left, placement.top),
+                size = Size(pillW, pillH),
+                cornerRadius = pillCorner,
+                style = Stroke(width = thinBorderPx)
             )
             drawText(
                 textLayoutResult = tagMeasured,

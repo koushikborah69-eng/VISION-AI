@@ -266,7 +266,8 @@ fun MainCameraScreen(
             horizonState = horizonState,
             isCalibrated = calibration.isCalibrated,
             showLaneGuides = appSettings.laneGuidesEnabled,
-            hoodMaskRatio = calibration.hoodMaskRatio
+            hoodMaskRatio = calibration.hoodMaskRatio,
+            showCalibrationGuides = showCalibrationDialog
         )
 
         // Top Compact HUD Bar (Mode Switcher + Status Strip)
@@ -353,7 +354,12 @@ fun MainCameraScreen(
                 }
             }
 
-            // Row 2: Compact Status Strip (Delegate • ms/frame • FPS • Objects • Horizon • Throttle)
+            // Row 2: Compact Status Strip (Delegate • FPS • Speed • Objects • Throttle)
+            val vehicleSpeedText = if (calibration.egoSpeedMetersPerSec > 0f) {
+                "${(calibration.egoSpeedMetersPerSec * 3.6f).toInt()} km/h"
+            } else {
+                "0 km/h"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -372,15 +378,19 @@ fun MainCameraScreen(
                     accent = if (modelStatus is ModelStatus.Ready) NeonMint else HazardAmber
                 )
                 StatusPill(
-                    text = "${lastInferenceMs}ms • ${"%.1f".format(measuredFps)} FPS • ${trackedObjects.size} obj",
-                    accent = HologramCyan
-                )
-                StatusPill(
-                    text = if (horizonState.isLocked) "HORIZON LOCKED" else if (calibration.isCalibrated) "CALIBRATED" else "UNCALIBRATED",
-                    accent = if (horizonState.isLocked) NeonMint else if (calibration.isCalibrated) HologramCyan else HazardAmber,
+                    text = "${measuredFps.toInt()} FPS • $vehicleSpeedText • ${trackedObjects.size} obj",
+                    accent = HologramCyan,
                     onClick = { showCalibrationDialog = true },
-                    testTag = "top_calibrate_chip"
+                    testTag = "top_status_chip"
                 )
+                if (horizonState.isLocked) {
+                    StatusPill(
+                        text = "HORIZON LOCKED",
+                        accent = NeonMint,
+                        onClick = { showCalibrationDialog = true },
+                        testTag = "top_calibrate_chip"
+                    )
+                }
                 StatusPill(
                     text = "ALL MODES ACTIVE",
                     accent = ElectricBlue
@@ -439,6 +449,11 @@ fun MainCameraScreen(
             // Mode-adaptive compact summary card
             when (activeHudMode) {
                 HudMode.DASHBOARD -> {
+                    val dashboardSpeedText = if (calibration.egoSpeedMetersPerSec > 0f) {
+                        "${(calibration.egoSpeedMetersPerSec * 3.6f).toInt()} km/h"
+                    } else {
+                        "0 km/h"
+                    }
                     Surface(
                         color = DeepNavy.copy(alpha = 0.90f),
                         shape = RoundedCornerShape(12.dp),
@@ -448,13 +463,13 @@ fun MainCameraScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "LIVE DASHBOARD • ${sceneAnalysis.environment.displayLabel.uppercase()}",
+                                    text = "LIVE DASHBOARD • Spd: $dashboardSpeedText",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = HologramCyan,
                                     maxLines = 1,
@@ -462,7 +477,7 @@ fun MainCameraScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "People: ${sceneAnalysis.peopleCount}  •  Vehicles: ${sceneAnalysis.vehicleCount}  •  Total: ${sceneAnalysis.totalObjects}",
+                                    text = "People: ${sceneAnalysis.peopleCount} • Vehicles: ${sceneAnalysis.vehicleCount}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                     color = TextPrimary,
                                     maxLines = 1,
@@ -472,6 +487,7 @@ fun MainCameraScreen(
                             }
                             TextButton(
                                 onClick = onOpenDashboard,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("open_full_dashboard_button")
                             ) {
                                 Text("DETAILS", color = HologramCyan, maxLines = 1, softWrap = false)

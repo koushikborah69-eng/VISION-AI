@@ -151,7 +151,8 @@ fun DashcamScreen(
                     horizonState = horizonState,
                     isCalibrated = calibration.isCalibrated,
                     showLaneGuides = appSettings.laneGuidesEnabled,
-                    hoodMaskRatio = calibration.hoodMaskRatio
+                    hoodMaskRatio = calibration.hoodMaskRatio,
+                    showCalibrationGuides = showCalibrationDialog
                 )
 
                 if (hazards.isNotEmpty()) {
