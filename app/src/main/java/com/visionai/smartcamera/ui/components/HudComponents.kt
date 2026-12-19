@@ -107,7 +107,9 @@ fun HolographicScannerOverlay(
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
-    val telemetryById = telemetries.associateBy { it.trackId }
+    val telemetryById = androidx.compose.runtime.remember(telemetries) {
+        telemetries.associateBy { it.trackId }
+    }
     val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
     val scanProgress by infiniteTransition.animateFloat(
         initialValue = 0.08f,
@@ -253,7 +255,13 @@ fun HolographicScannerOverlay(
             color = ObsidianBlack,
             fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 21.sp
+            fontSize = 22.sp
+        )
+        val calibrateBadgeStyle = TextStyle(
+            color = ObsidianBlack,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 14.sp
         )
         val subTagStyle = TextStyle(
             color = ObsidianBlack.copy(alpha = 0.85f),
@@ -270,6 +278,7 @@ fun HolographicScannerOverlay(
             val headerMeasured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
 
             val showBigSpeed = telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null
+            val needsCalibration = telemetry?.speedReliability == SpeedReliability.UNCALIBRATED
             val speedText = if (showBigSpeed) {
                 "${telemetry.estimatedSpeedKmh.toInt()} km/h"
             } else {
@@ -278,12 +287,14 @@ fun HolographicScannerOverlay(
             val speedMeasured = speedText?.let { textMeasurer.measure(it, style = speedStyle, maxLines = 1) }
 
             val reliabilityTag = when {
-                showBigSpeed -> "EST."
+                showBigSpeed -> if (telemetry.isStationary) "STOP" else "EST."
+                needsCalibration -> "CALIBRATE"
                 telemetry?.speedReliability == SpeedReliability.ACQUIRING -> "ACQUIRING..."
-                telemetry?.speedReliability == SpeedReliability.UNCALIBRATED -> "UNCALIBRATED"
                 else -> null
             }
-            val tagMeasured = reliabilityTag?.let { textMeasurer.measure(it, style = subTagStyle, maxLines = 1) }
+            val tagStyle = if (needsCalibration) calibrateBadgeStyle else subTagStyle
+            val tagMeasured = reliabilityTag?.let { textMeasurer.measure(it, style = tagStyle, maxLines = 1) }
+            val pillFillColor = if (needsCalibration) HazardAmber else boxColor
 
             val contentW = maxOf(
                 headerMeasured.size.width,
@@ -291,7 +302,7 @@ fun HolographicScannerOverlay(
             )
             val secondLineH = when {
                 speedMeasured != null -> maxOf(speedMeasured.size.height, tagMeasured?.size?.height ?: 0) + 1.dp.toPx().toInt()
-                tagMeasured != null -> tagMeasured.size.height + 1.dp.toPx().toInt()
+                tagMeasured != null -> tagMeasured.size.height + 2.dp.toPx().toInt()
                 else -> 0
             }
             val pillW = contentW + padH * 2f
@@ -319,7 +330,7 @@ fun HolographicScannerOverlay(
                 cornerRadius = pillCorner
             )
             drawRoundRect(
-                color = boxColor,
+                color = pillFillColor,
                 topLeft = Offset(placement.left, placement.top),
                 size = Size(pillW, pillH),
                 cornerRadius = pillCorner
@@ -364,7 +375,9 @@ fun LiveDetectionPanel(
     modifier: Modifier = Modifier
 ) {
     val sorted = tracks.sortedByDescending { it.confidence }
-    val telemetryById = telemetries.associateBy { it.trackId }
+    val telemetryById = androidx.compose.runtime.remember(telemetries) {
+        telemetries.associateBy { it.trackId }
+    }
     val hasDetections = sorted.isNotEmpty()
     val accentColor = if (hasDetections) NeonMint else HologramCyan
 
@@ -421,12 +434,14 @@ fun LiveDetectionPanel(
                     if (onOpenCalibration != null) {
                         androidx.compose.material3.TextButton(
                             onClick = onOpenCalibration,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("panel_calibrate_button")
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("panel_calibrate_button")
                         ) {
                             Text(
                                 text = if (isCalibrated) "CALIBRATED" else "CALIBRATE",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 color = if (isCalibrated) NeonMint else HazardAmber,
                                 maxLines = 1,
                                 softWrap = false

@@ -68,7 +68,14 @@ fun SpeedCalibrationDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Enable Calibrated Speed", color = TextPrimary, modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Calibrated Speed", color = TextPrimary)
+                        Text(
+                            text = if (calibrated) "ON — Speed estimates enabled" else "OFF — Tap switch or preset to enable",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (calibrated) HologramCyan else HazardAmber
+                        )
+                    }
                     Switch(
                         checked = calibrated,
                         onCheckedChange = { calibrated = it },
@@ -89,6 +96,7 @@ fun SpeedCalibrationDialog(
                         selected = false,
                         onClick = {
                             focalText = (activeFrameWidth.coerceAtLeast(640) * 0.90f).toInt().toString()
+                            calibrated = true
                         },
                         label = { Text("Wide", maxLines = 1, softWrap = false) }
                     )
@@ -96,6 +104,7 @@ fun SpeedCalibrationDialog(
                         selected = false,
                         onClick = {
                             focalText = (activeFrameWidth.coerceAtLeast(640) * 1.12f).toInt().toString()
+                            calibrated = true
                         },
                         label = { Text("Standard", maxLines = 1, softWrap = false) }
                     )
@@ -103,6 +112,7 @@ fun SpeedCalibrationDialog(
                         selected = false,
                         onClick = {
                             focalText = (activeFrameWidth.coerceAtLeast(640) * 1.35f).toInt().toString()
+                            calibrated = true
                         },
                         label = { Text("Tele", maxLines = 1, softWrap = false) }
                     )
@@ -147,13 +157,15 @@ fun SpeedCalibrationDialog(
                     val height = (heightText.toFloatOrNull() ?: 1.25f).coerceIn(0.4f, 4.0f)
                     val horizon = (horizonText.toFloatOrNull() ?: 0.50f).coerceIn(0.30f, 0.70f)
                     val egoMps = (egoSpeedKmhText.toFloatOrNull() ?: 0f).coerceAtLeast(0f) / 3.6f
+                    val refWidth = activeFrameWidth.coerceAtLeast(640)
                     onSave(
                         initial.copy(
                             isCalibrated = calibrated && focal > 0f,
                             focalLengthPx = focal.coerceAtLeast(0f),
                             cameraHeightMeters = height,
                             horizonYRatio = horizon,
-                            egoSpeedMetersPerSec = egoMps
+                            egoSpeedMetersPerSec = egoMps,
+                            referenceFrameWidthPx = refWidth
                         )
                     )
                 },

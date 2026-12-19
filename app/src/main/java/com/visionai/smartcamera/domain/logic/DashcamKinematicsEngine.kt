@@ -19,10 +19,14 @@ private const val TAG = "DashcamKinematics"
  *
  * Truthfulness rules:
  * - Never fabricates speeds when calibration is unavailable.
- * - Clearly labels calibrated estimates vs acquiring vs uncalibrated states.
+ * - Clearly labels calibrated estimates vs acquiring vs CALIBRATE states.
+ * - Retains per-track history briefly across temporary occlusions without emitting stale boxes.
  * - Snaps to 0 km/h only after baseline frames confirm an object is stationary.
+ * - Logs track ID, category, speed, calibration state, and unavailable reason for every target.
  */
-class DashcamKinematicsEngine {
+class DashcamKinematicsEngine(
+    private val diagnosticLogger: ((String) -> Unit)? = null
+) {
 
     private data class PositionSample(
         val distanceMeters: Float,
@@ -34,6 +38,7 @@ class DashcamKinematicsEngine {
 
     private val trackHistory = mutableMapOf<Int, MutableList<PositionSample>>()
     private val smoothedSpeedByTrack = mutableMapOf<Int, Float>()
+    private val lastSeenTimestampByTrack = mutableMapOf<Int, Long>()
     private var cumulativeCamShiftXNorm: Float = 0f
 
     @Synchronized
@@ -45,8 +50,24 @@ class DashcamKinematicsEngine {
     ): Pair<List<VehicleTelemetry>, List<DashcamHazard>> {
         cumulativeCamShiftXNorm += cameraShiftXNorm
         val activeIds = tracks.map { it.trackId }.toSet()
-        trackHistory.keys.retainAll(activeIds)
-        smoothedSpeedByTrack.keys.retainAll(activeIds)
+
+        // Retain history briefly (up to TRACK_HISTORY_TTL_MS) across 1..N missed frames so
+        // ObjectTracker re-identification keeps continuous speed instead of resetting to ACQUIRING.
+        // Note: telemetry is STILL emitted only for currently detected tracks (zero stale boxes).
+        val staleIds = lastSeenTimestampByTrack.entries
+            .filter { (id, lastMs) -> id !in activeIds && (timestampMs - lastMs) > TRACK_HISTORY_TTL_MS }
+            .map { it.key }
+        for (staleId in staleIds) {
+            trackHistory.remove(staleId)
+            smoothedSpeedByTrack.remove(staleId)
+            lastSeenTimestampByTrack.remove(staleId)
+        }
+        // Also prune any orphaned entry without a timestamp
+        trackHistory.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
+        smoothedSpeedByTrack.keys.removeAll { it !in activeIds && it !in lastSeenTimestampByTrack }
+
+        val effectiveFocalPx = calibration.effectiveFocalLengthPx()
+        val isCalValid = calibration.isCalibrated && effectiveFocalPx > 0f
 
         val roadTracks = tracks.filter {
             it.category.isVehicle || it.category == ObjectCategory.HUMAN || it.category == ObjectCategory.TRAFFIC_SIGN
@@ -57,25 +78,42 @@ class DashcamKinematicsEngine {
 
         for (track in roadTracks) {
             val isKinematicsTarget = track.category.isVehicle || track.category == ObjectCategory.HUMAN
+            if (isKinematicsTarget) {
+                lastSeenTimestampByTrack[track.trackId] = timestampMs
+            }
+
             val (estimatedDistance, distanceMethod) = estimateDistanceWithMethod(track, calibration)
             var speedKmh: Float? = null
             var isSpeedAvailable = false
             var isStationary = false
             var reliability = SpeedReliability.UNCALIBRATED
             var speedNote: String
+            var unavailableReason: String? = null
 
-            if (!calibration.isCalibrated || calibration.focalLengthPx <= 0f) {
-                speedNote = "Uncalibrated (calibrate focal length for km/h)"
+            if (!isCalValid) {
+                speedNote = "Calibration required for km/h"
                 reliability = SpeedReliability.UNCALIBRATED
+                unavailableReason = if (!calibration.isCalibrated) {
+                    "calibration-disabled"
+                } else {
+                    "invalid-focal-length(${calibration.focalLengthPx})"
+                }
             } else if (estimatedDistance == null) {
-                speedNote = "Unavailable (object too small / no reference size)"
+                speedNote = "Unavailable ($distanceMethod)"
                 reliability = SpeedReliability.UNAVAILABLE
+                unavailableReason = "distance-unavailable($distanceMethod)"
             } else if (isKinematicsTarget) {
                 val frameW = calibration.frameWidthPx.coerceAtLeast(1)
                 val lateralMeters = ((track.boundingBox.centerX - 0.5f) * frameW * estimatedDistance) /
-                    calibration.focalLengthPx
+                    effectiveFocalPx
 
                 val history = trackHistory.getOrPut(track.trackId) { mutableListOf() }
+                // Reset track history if gap exceeds TTL so stale distant position never corrupts velocity
+                val prevSample = history.lastOrNull()
+                if (prevSample != null && (timestampMs - prevSample.timestampMs) > TRACK_HISTORY_TTL_MS) {
+                    history.clear()
+                    smoothedSpeedByTrack.remove(track.trackId)
+                }
                 history += PositionSample(
                     distanceMeters = estimatedDistance,
                     lateralMeters = lateralMeters,
@@ -87,16 +125,18 @@ class DashcamKinematicsEngine {
                     history.removeAt(0)
                 }
 
-                if (history.size < 3 || track.consecutiveHits < 3) {
-                    speedNote = "Acquiring multi-frame baseline..."
+                if (history.size < MIN_BASELINE_SAMPLES || track.consecutiveHits < MIN_BASELINE_SAMPLES) {
+                    speedNote = "Acquiring baseline (${history.size}/$MIN_BASELINE_SAMPLES frames)"
                     reliability = SpeedReliability.ACQUIRING
+                    unavailableReason = "insufficient-frames(history=${history.size},hits=${track.consecutiveHits},need=$MIN_BASELINE_SAMPLES)"
                 } else {
                     val oldest = history.first()
                     val latest = history.last()
                     val dtSec = (latest.timestampMs - oldest.timestampMs) / 1000f
-                    if (dtSec < 0.25f) {
-                        speedNote = "Awaiting >=250ms frame span"
+                    if (dtSec < MIN_FRAME_SPAN_SEC) {
+                        speedNote = "Awaiting >=250ms span (${(dtSec * 1000).toInt()}ms)"
                         reliability = SpeedReliability.ACQUIRING
+                        unavailableReason = "insufficient-dt(${"%.3f".format(dtSec)}s<${MIN_FRAME_SPAN_SEC}s)"
                     } else {
                         // Longitudinal (depth) velocity compensated with ego vehicle speed
                         val deltaDist = oldest.distanceMeters - latest.distanceMeters
@@ -107,7 +147,7 @@ class DashcamKinematicsEngine {
                         val camPanDeltaNorm = latest.cumCamShiftXNorm - oldest.cumCamShiftXNorm
                         val rawDxNorm = (latest.centerXNorm - oldest.centerXNorm) - camPanDeltaNorm
                         val avgDist = (oldest.distanceMeters + latest.distanceMeters) * 0.5f
-                        val compensatedDxMeters = (rawDxNorm * frameW * avgDist) / calibration.focalLengthPx
+                        val compensatedDxMeters = (rawDxNorm * frameW * avgDist) / effectiveFocalPx
                         val vxMps = compensatedDxMeters / dtSec
 
                         val rawSpeedMps = hypot(vxMps, vzMps)
@@ -136,11 +176,12 @@ class DashcamKinematicsEngine {
                         reliability = SpeedReliability.CALIBRATED_ESTIMATE
 
                         logDebug(
-                            "track=#${track.trackId} ${track.label} conf=${(track.confidence * 100).toInt()}% " +
-                                "dist=${"%.2f".format(latest.distanceMeters)}m ($distanceMethod) " +
+                            "track=#${track.trackId} cat=${track.category.name} label=${track.label} " +
+                                "conf=${(track.confidence * 100).toInt()}% calibrated=$isCalValid " +
+                                "f=${"%.1f".format(effectiveFocalPx)}px dist=${"%.2f".format(latest.distanceMeters)}m ($distanceMethod) " +
                                 "vx=${"%.2f".format(vxMps)}m/s vz=${"%.2f".format(vzMps)}m/s " +
-                                "speed=${"%.1f".format(speedKmh)}km/h dt=${"%.2f".format(dtSec)}s " +
-                                "camShiftX=${"%.3f".format(camPanDeltaNorm)} ts=$timestampMs"
+                                "speed=${"%.1f".format(speedKmh)}km/h stationary=$isStationary " +
+                                "dt=${"%.2f".format(dtSec)}s camShiftX=${"%.3f".format(camPanDeltaNorm)} ts=$timestampMs"
                         )
 
                         if (track.category.isVehicle && relativeDepthSpeedMps > 2.5f && latest.distanceMeters < 22f) {
@@ -161,6 +202,15 @@ class DashcamKinematicsEngine {
             } else {
                 speedNote = "Static sign"
                 reliability = SpeedReliability.UNAVAILABLE
+            }
+
+            if (isKinematicsTarget && !isSpeedAvailable) {
+                logDebug(
+                    "track=#${track.trackId} cat=${track.category.name} label=${track.label} " +
+                        "conf=${(track.confidence * 100).toInt()}% calibrated=$isCalValid " +
+                        "f=${"%.1f".format(effectiveFocalPx)}px speed=N/A reason=${unavailableReason ?: reliability.name} " +
+                        "dist=${estimatedDistance?.let { "%.2f".format(it) } ?: "N/A"}m($distanceMethod) ts=$timestampMs"
+                )
             }
 
             // Geometry-free center-lane proximity warning for pedestrians / close obstacles
@@ -209,7 +259,7 @@ class DashcamKinematicsEngine {
 
     /**
      * Pinhole camera geometric distance estimate:
-     * distance = (realObjectWidthMeters * focalLengthPx) / objectPixelWidth
+     * distance = (realObjectWidthMeters * effectiveFocalLengthPx) / objectPixelWidth
      * Returns null when uncalibrated or reference width is unknown.
      */
     fun estimateDistanceMeters(
@@ -226,13 +276,14 @@ class DashcamKinematicsEngine {
         track: TrackedObject,
         calibration: CameraCalibrationConfig
     ): Pair<Float?, String> {
-        if (!calibration.isCalibrated || calibration.focalLengthPx <= 0f || calibration.frameWidthPx <= 0) {
+        val effectiveFocalPx = calibration.effectiveFocalLengthPx()
+        if (!calibration.isCalibrated || effectiveFocalPx <= 0f || calibration.frameWidthPx <= 0) {
             return null to "uncalibrated"
         }
         val referenceWidthMeters = ObjectCategory.typicalWidthMeters(track.category) ?: return null to "no-ref"
         val pixelWidth = track.boundingBox.width * calibration.frameWidthPx
         val widthDist = if (pixelWidth >= 4f) {
-            ((referenceWidthMeters * calibration.focalLengthPx) / pixelWidth)
+            ((referenceWidthMeters * effectiveFocalPx) / pixelWidth)
                 .takeIf { it.isFinite() && it in 0.5f..250f }
         } else {
             null
@@ -241,7 +292,7 @@ class DashcamKinematicsEngine {
         val belowHorizon = track.boundingBox.bottom - calibration.horizonYRatio
         val groundDist = if (calibration.frameHeightPx > 0 && calibration.cameraHeightMeters > 0.3f && belowHorizon > 0.03f) {
             val pixelBelowHorizon = belowHorizon * calibration.frameHeightPx
-            ((calibration.cameraHeightMeters * calibration.focalLengthPx) / pixelBelowHorizon)
+            ((calibration.cameraHeightMeters * effectiveFocalPx) / pixelBelowHorizon)
                 .takeIf { it.isFinite() && it in 0.5f..250f }
         } else {
             null
@@ -263,14 +314,19 @@ class DashcamKinematicsEngine {
     fun reset() {
         trackHistory.clear()
         smoothedSpeedByTrack.clear()
+        lastSeenTimestampByTrack.clear()
         cumulativeCamShiftXNorm = 0f
     }
 
     private fun logDebug(msg: String) {
+        diagnosticLogger?.invoke(msg)
         runCatching { Log.d(TAG, msg) }
     }
 
     companion object {
         const val STATIONARY_THRESHOLD_KMH = 1.8f
+        const val MIN_BASELINE_SAMPLES = 3
+        const val MIN_FRAME_SPAN_SEC = 0.25f
+        const val TRACK_HISTORY_TTL_MS = 1500L
     }
 }

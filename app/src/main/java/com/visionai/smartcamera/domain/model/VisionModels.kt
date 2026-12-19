@@ -86,7 +86,7 @@ data class DashcamHazard(
 enum class SpeedReliability(val badgeLabel: String) {
     CALIBRATED_ESTIMATE("ESTIMATED"),
     ACQUIRING("ACQUIRING"),
-    UNCALIBRATED("UNCALIBRATED"),
+    UNCALIBRATED("CALIBRATE"),
     UNAVAILABLE("N/A")
 }
 
@@ -113,8 +113,19 @@ data class CameraCalibrationConfig(
     val egoSpeedMetersPerSec: Float = 0f,
     val frameWidthPx: Int = 640,
     val frameHeightPx: Int = 480,
-    val horizonYRatio: Float = 0.50f
-)
+    val horizonYRatio: Float = 0.50f,
+    val referenceFrameWidthPx: Int = 0
+) {
+    /**
+     * Scales the saved focal length when the active camera analysis frame width changes
+     * (e.g., portrait vs landscape or 640w preset applied to a 1280w frame).
+     */
+    fun effectiveFocalLengthPx(): Float {
+        if (focalLengthPx <= 0f) return 0f
+        if (referenceFrameWidthPx <= 0 || frameWidthPx <= 0) return focalLengthPx
+        return focalLengthPx * (frameWidthPx.toFloat() / referenceFrameWidthPx.toFloat())
+    }
+}
 
 data class SceneConditionMetrics(
     val meanLuminance: Float = 128f,

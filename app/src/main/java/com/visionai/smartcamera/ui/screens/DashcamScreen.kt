@@ -67,13 +67,14 @@ fun DashcamScreen(
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val cameraState by viewModel.cameraState.collectAsStateWithLifecycle()
-    val trackedObjects by viewModel.trackedObjects.collectAsStateWithLifecycle()
-    val telemetries by viewModel.vehicleTelemetries.collectAsStateWithLifecycle()
-    val hazards by viewModel.dashcamHazards.collectAsStateWithLifecycle()
+    val liveFrame by viewModel.liveFrame.collectAsStateWithLifecycle()
+    val trackedObjects = liveFrame.tracks
+    val telemetries = liveFrame.telemetries
+    val hazards = liveFrame.hazards
     val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
-    val analysisFrameSize by viewModel.analysisFrameSize.collectAsStateWithLifecycle()
+    val analysisFrameSize = liveFrame.frameWidth to liveFrame.frameHeight
 
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }

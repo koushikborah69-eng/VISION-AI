@@ -139,14 +139,15 @@ fun MainCameraScreen(
 
     val cameraState by viewModel.cameraState.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
-    val trackedObjects by viewModel.trackedObjects.collectAsStateWithLifecycle()
-    val telemetries by viewModel.vehicleTelemetries.collectAsStateWithLifecycle()
+    val liveFrame by viewModel.liveFrame.collectAsStateWithLifecycle()
+    val trackedObjects = liveFrame.tracks
+    val telemetries = liveFrame.telemetries
     val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
     val sceneConditions by viewModel.sceneConditions.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanningEnabled.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
-    val analysisFrameSize by viewModel.analysisFrameSize.collectAsStateWithLifecycle()
+    val analysisFrameSize = liveFrame.frameWidth to liveFrame.frameHeight
     val lastInferenceError by viewModel.lastInferenceError.collectAsStateWithLifecycle()
     val lastInferenceMs by viewModel.lastInferenceMs.collectAsStateWithLifecycle()
     val framesAnalyzed by viewModel.framesAnalyzed.collectAsStateWithLifecycle()
@@ -383,18 +384,48 @@ fun MainCameraScreen(
                 } else {
                     "${analysisFrameSize.first}x${analysisFrameSize.second}→${ready.inputWidth} • ${framesAnalyzed}f • ${lastInferenceMs}ms • $topText$condSuffix"
                 }
-                Surface(
-                    color = DeepNavy.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, HologramCyan.copy(alpha = 0.25f)),
-                    modifier = Modifier.testTag("inference_diagnostics_strip")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = diagLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HologramCyan,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Surface(
+                        color = DeepNavy.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, HologramCyan.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("inference_diagnostics_strip")
+                    ) {
+                        Text(
+                            text = diagLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HologramCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    if (!calibration.isCalibrated) {
+                        Surface(
+                            onClick = { showCalibrationDialog = true },
+                            color = com.visionai.smartcamera.ui.theme.HazardAmber.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("top_calibrate_chip")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "CALIBRATE",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold
+                                    ),
+                                    color = ObsidianBlack,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

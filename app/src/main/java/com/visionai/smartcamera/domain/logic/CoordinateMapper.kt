@@ -137,15 +137,42 @@ object CoordinateMapper {
         val maxTop = (viewHeight - safeBottomPx - pillHeight - marginPx).coerceAtLeast(minTop)
 
         val preferredAbove = box.top - pillHeight - gapPx
+        val insideTop = (box.top + gapPx).coerceIn(minTop, maxTop)
+        val belowBox = (box.bottom + gapPx).coerceIn(minTop, maxTop)
+        val insideBottom = (box.bottom - pillHeight - gapPx).coerceIn(minTop, maxTop)
+        val preferredRightLeft = (box.right - pillWidth).coerceIn(minLeft, maxLeft)
+
+        // Try positions directly attached to this object's bounding box first
+        val anchoredCandidates = buildList {
+            if (preferredAbove >= minTop) {
+                add(LabelPlacement(left, preferredAbove.coerceIn(minTop, maxTop), pillWidth, pillHeight, true))
+            }
+            add(LabelPlacement(left, insideTop, pillWidth, pillHeight, false))
+            if (preferredRightLeft != left) {
+                if (preferredAbove >= minTop) {
+                    add(LabelPlacement(preferredRightLeft, preferredAbove.coerceIn(minTop, maxTop), pillWidth, pillHeight, true))
+                }
+                add(LabelPlacement(preferredRightLeft, insideTop, pillWidth, pillHeight, false))
+            }
+            add(LabelPlacement(left, belowBox, pillWidth, pillHeight, false))
+            add(LabelPlacement(left, insideBottom, pillWidth, pillHeight, false))
+        }
+
+        val firstNonOverlapping = anchoredCandidates.firstOrNull { candidate ->
+            occupied.none { it.overlaps(candidate, padding = 2f) }
+        }
+        if (firstNonOverlapping != null) {
+            return firstNonOverlapping
+        }
+
+        // Fallback: start at preferred above/inside position and nudge vertically within screen bounds
         var placedAbove = preferredAbove >= minTop
         var top = if (placedAbove) {
             preferredAbove.coerceIn(minTop, maxTop)
         } else {
-            (box.top + gapPx).coerceIn(minTop, maxTop)
+            insideTop
         }
-
         var candidate = LabelPlacement(left, top, pillWidth, pillHeight, placedAbove)
-        // Resolve vertical collisions with previously drawn labels (up to 6 nudges).
         var attempts = 0
         while (attempts < 6 && occupied.any { it.overlaps(candidate, padding = 2f) }) {
             val nextTop = candidate.top + pillHeight + gapPx

@@ -82,6 +82,15 @@ sealed interface NavigationCommand {
     data object OpenMemory : NavigationCommand
 }
 
+data class LiveDetectionFrame(
+    val tracks: List<TrackedObject> = emptyList(),
+    val telemetries: List<VehicleTelemetry> = emptyList(),
+    val hazards: List<DashcamHazard> = emptyList(),
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0,
+    val timestampMs: Long = 0L
+)
+
 class VisionViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext: Context = application.applicationContext
@@ -137,6 +146,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isScanningEnabled = MutableStateFlow(true)
     val isScanningEnabled: StateFlow<Boolean> = _isScanningEnabled.asStateFlow()
+
+    private val _liveFrame = MutableStateFlow(LiveDetectionFrame())
+    val liveFrame: StateFlow<LiveDetectionFrame> = _liveFrame.asStateFlow()
 
     private val _trackedObjects = MutableStateFlow<List<TrackedObject>>(emptyList())
     val trackedObjects: StateFlow<List<TrackedObject>> = _trackedObjects.asStateFlow()
@@ -274,11 +286,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         oldBitmap.recycle()
                     }
                 }
-                _analysisFrameSize.value = bitmap.width to bitmap.height
+                val frameW = bitmap.width
+                val frameH = bitmap.height
 
                 viewModelScope.launch {
                     try {
-                        processFrame(bitmap, rotation, timestampMs)
+                        processFrame(bitmap, rotation, timestampMs, frameW, frameH)
                     } finally {
                         isProcessingFrame.set(false)
                     }
@@ -287,7 +300,13 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun processFrame(bitmap: Bitmap, rotation: Int, timestampMs: Long) {
+    private suspend fun processFrame(
+        bitmap: Bitmap,
+        rotation: Int,
+        timestampMs: Long,
+        frameWidth: Int = bitmap.width,
+        frameHeight: Int = bitmap.height
+    ) {
         if (_ocrLiveMode.value && !_ocrBusy.value) {
             runOcrOnBitmap(bitmap, rotation)
         }
@@ -323,19 +342,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val tracks = tracker.update(result.detections, timestampMs)
-        _trackedObjects.value = tracks
-        _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
-            tracks = tracks,
-            isModelActive = true,
-            timestampMs = timestampMs
-        )
-
         val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
-        _sceneConditions.value = motionMetrics
-
         val cal = calibrationConfig.value.copy(
-            frameWidthPx = bitmap.width,
-            frameHeightPx = bitmap.height
+            frameWidthPx = frameWidth,
+            frameHeightPx = frameHeight
         )
         val (telemetries, hazards) = dashcamEngine.analyze(
             tracks = tracks,
@@ -343,8 +353,26 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             timestampMs = timestampMs,
             cameraShiftXNorm = motionMetrics.cameraShiftXNorm
         )
+
+        // Publish tracks, telemetries, hazards, and frame size together so overlays never render mismatched IDs
+        _analysisFrameSize.value = frameWidth to frameHeight
+        _sceneConditions.value = motionMetrics
+        _liveFrame.value = LiveDetectionFrame(
+            tracks = tracks,
+            telemetries = telemetries,
+            hazards = hazards,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
+            timestampMs = timestampMs
+        )
+        _trackedObjects.value = tracks
         _vehicleTelemetries.value = telemetries
         _dashcamHazards.value = hazards
+        _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
+            tracks = tracks,
+            isModelActive = true,
+            timestampMs = timestampMs
+        )
 
         val vSettings = voiceSettings.value
         if (vSettings.ttsEnabled && vSettings.autoAnnounceScene) {
@@ -465,6 +493,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearLiveDetections() {
+        _liveFrame.value = LiveDetectionFrame(
+            frameWidth = _analysisFrameSize.value.first,
+            frameHeight = _analysisFrameSize.value.second
+        )
         _trackedObjects.value = emptyList()
         _vehicleTelemetries.value = emptyList()
         _dashcamHazards.value = emptyList()
@@ -529,9 +561,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleScanning(enabled: Boolean = !_isScanningEnabled.value) {
         _isScanningEnabled.value = enabled
         if (!enabled) {
-            _trackedObjects.value = emptyList()
             _lastInferenceError.value = null
-            tracker.reset()
+            clearLiveDetections()
         }
     }
 
