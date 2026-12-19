@@ -103,7 +103,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val voiceAssistant = HindiVoiceAssistant(appContext)
     private val cameraManager = CameraControllerManager(appContext, mediaStoreRepository)
 
-    private val tracker = ObjectTracker(iouMatchThreshold = 0.25f, maxMissedFrames = 8)
+    private val tracker = ObjectTracker(
+        iouMatchThreshold = 0.25f,
+        maxMissedFrames = 10,
+        maxCoastFrames = 4,
+        minHitsToCoast = 2
+    )
     private val deduplicator = AnnouncementDeduplicator()
     private val dashcamEngine = DashcamKinematicsEngine()
     private val cameraMotionEstimator = CameraMotionEstimator()

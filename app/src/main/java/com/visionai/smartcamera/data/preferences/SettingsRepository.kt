@@ -58,8 +58,8 @@ class SettingsRepository(private val context: Context) {
     val appSettings: Flow<AppSettings> = context.visionDataStore.data.map { prefs ->
         AppSettings(
             inferenceFps = prefs[Keys.INFERENCE_FPS] ?: 6,
-            confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.45f,
-            maxDetections = prefs[Keys.MAX_DETECTIONS] ?: 12,
+            confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.35f,
+            maxDetections = prefs[Keys.MAX_DETECTIONS] ?: 20,
             useGpuAcceleration = prefs[Keys.USE_GPU] ?: true,
             autoSaveDashcamAlerts = prefs[Keys.AUTO_SAVE_DASHCAM] ?: false,
             hudGridEnabled = prefs[Keys.HUD_GRID] ?: true
@@ -113,8 +113,8 @@ class SettingsRepository(private val context: Context) {
         context.visionDataStore.edit { prefs ->
             val current = AppSettings(
                 inferenceFps = prefs[Keys.INFERENCE_FPS] ?: 6,
-                confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.45f,
-                maxDetections = prefs[Keys.MAX_DETECTIONS] ?: 12,
+                confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.35f,
+                maxDetections = prefs[Keys.MAX_DETECTIONS] ?: 20,
                 useGpuAcceleration = prefs[Keys.USE_GPU] ?: true,
                 autoSaveDashcamAlerts = prefs[Keys.AUTO_SAVE_DASHCAM] ?: false,
                 hudGridEnabled = prefs[Keys.HUD_GRID] ?: true

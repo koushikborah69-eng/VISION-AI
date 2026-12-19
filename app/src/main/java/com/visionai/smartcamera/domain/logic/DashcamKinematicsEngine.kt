@@ -102,6 +102,26 @@ class DashcamKinematicsEngine(
                 speedNote = "Unavailable ($distanceMethod)"
                 reliability = SpeedReliability.UNAVAILABLE
                 unavailableReason = "distance-unavailable($distanceMethod)"
+            } else if (isKinematicsTarget && track.isCoasted) {
+                // Coasted track (brief occlusion/drop): never add fake position samples,
+                // keep emitting the last valid smoothed speed if already established.
+                val cachedSpeed = smoothedSpeedByTrack[track.trackId]
+                if (cachedSpeed != null) {
+                    isSpeedAvailable = true
+                    reliability = SpeedReliability.CALIBRATED_ESTIMATE
+                    if (cachedSpeed < STATIONARY_THRESHOLD_KMH) {
+                        speedKmh = 0f
+                        isStationary = true
+                        speedNote = "Stationary (tracking coast)"
+                    } else {
+                        speedKmh = cachedSpeed
+                        speedNote = "Estimated (tracking coast)"
+                    }
+                } else {
+                    speedNote = "Tracking through brief drop..."
+                    reliability = SpeedReliability.ACQUIRING
+                    unavailableReason = "coasted-no-baseline"
+                }
             } else if (isKinematicsTarget) {
                 val frameW = calibration.frameWidthPx.coerceAtLeast(1)
                 val lateralMeters = ((track.boundingBox.centerX - 0.5f) * frameW * estimatedDistance) /

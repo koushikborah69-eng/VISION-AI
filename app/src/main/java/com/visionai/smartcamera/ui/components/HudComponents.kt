@@ -71,9 +71,17 @@ import com.visionai.smartcamera.domain.model.ObjectCategory
 import com.visionai.smartcamera.domain.model.SpeedReliability
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
+import androidx.compose.ui.graphics.PathEffect
 import com.visionai.smartcamera.ui.theme.AlertCrimson
+import com.visionai.smartcamera.ui.theme.CategoryCoral
+import com.visionai.smartcamera.ui.theme.CategoryLime
+import com.visionai.smartcamera.ui.theme.CategoryOrange
+import com.visionai.smartcamera.ui.theme.CategoryTeal
+import com.visionai.smartcamera.ui.theme.CategoryViolet
+import com.visionai.smartcamera.ui.theme.CategoryYellow
 import com.visionai.smartcamera.ui.theme.DeepNavy
 import com.visionai.smartcamera.ui.theme.ElectricBlue
+import com.visionai.smartcamera.ui.theme.ElectricBlueBright
 import com.visionai.smartcamera.ui.theme.HazardAmber
 import com.visionai.smartcamera.ui.theme.HologramCyan
 import com.visionai.smartcamera.ui.theme.JetBrainsMonoFontFamily
@@ -85,13 +93,25 @@ import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
 
 /**
- * High-contrast cyan / green palette for live bounding boxes and matching panel indicators.
+ * Distinct, high-contrast color palette per object category for instant visual scanning.
  */
 fun detectionOverlayColor(category: ObjectCategory): Color = when (category) {
-    ObjectCategory.HUMAN,
+    ObjectCategory.HUMAN -> NeonMint
+    ObjectCategory.CAR -> HologramCyan
+    ObjectCategory.BIKE -> CategoryYellow
+    ObjectCategory.BUS,
+    ObjectCategory.TRUCK -> CategoryOrange
+    ObjectCategory.TRANSPORT -> ElectricBlueBright
+    ObjectCategory.TRAFFIC_SIGN -> AlertCrimson
     ObjectCategory.ANIMAL,
-    ObjectCategory.BIRD -> NeonMint
-    else -> HologramCyan
+    ObjectCategory.BIRD -> CategoryLime
+    ObjectCategory.ELECTRONICS -> CategoryViolet
+    ObjectCategory.FOOD -> CategoryCoral
+    ObjectCategory.ACCESSORY,
+    ObjectCategory.SPORTS -> CategoryTeal
+    ObjectCategory.FURNITURE,
+    ObjectCategory.HOUSEHOLD -> CategoryTeal
+    ObjectCategory.OTHER -> TextPrimary
 }
 
 @Composable
@@ -164,9 +184,10 @@ fun HolographicScannerOverlay(
             color = ObsidianBlack,
             fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 13.sp
+            fontSize = 14.sp
         )
 
+        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
         val borderWidth = 2.5.dp.toPx()
         val shadowWidth = 5.dp.toPx()
         val cornerStrokePx = 4.dp.toPx()
@@ -201,26 +222,32 @@ fun HolographicScannerOverlay(
             val boxW = mapped.width
             val boxH = mapped.height
             val boxColor = detectionOverlayColor(track.category)
+            val borderAlpha = if (track.isCoasted) 0.70f else 1.0f
+            val borderStyle = if (track.isCoasted) {
+                Stroke(width = borderWidth, pathEffect = dashEffect)
+            } else {
+                Stroke(width = borderWidth)
+            }
 
             // Subtle translucent tint for instant figure-ground separation
             drawRect(
-                color = boxColor.copy(alpha = 0.12f),
+                color = boxColor.copy(alpha = if (track.isCoasted) 0.06f else 0.12f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH)
             )
-            // Dark contrast halo so cyan/green box stays readable over bright backgrounds
+            // Dark contrast halo so colored box stays readable over bright backgrounds
             drawRect(
-                color = Color.Black.copy(alpha = 0.70f),
+                color = Color.Black.copy(alpha = if (track.isCoasted) 0.45f else 0.70f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
                 style = Stroke(width = shadowWidth)
             )
-            // Crisp full-opacity cyan/green box border
+            // Crisp category-colored box border (dashed briefly while coasting across a dropped frame)
             drawRect(
-                color = boxColor,
+                color = boxColor.copy(alpha = borderAlpha),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
-                style = Stroke(width = borderWidth)
+                style = borderStyle
             )
 
             // High-visibility corner brackets
@@ -273,8 +300,9 @@ fun HolographicScannerOverlay(
         for ((track, mapped) in visibleItems) {
             val boxColor = detectionOverlayColor(track.category)
             val telemetry = telemetryById[track.trackId]
-            val distSuffix = telemetry?.estimatedDistanceMeters?.let { " • ${"%.1f".format(it)}m" }.orEmpty()
-            val caption = "#${track.trackId} ${CoordinateMapper.formatDetectionLabel(track.label, track.confidence)}$distSuffix"
+            val distSuffix = telemetry?.estimatedDistanceMeters?.let { " • ~${"%.1f".format(it)}m" }.orEmpty()
+            val coastSuffix = if (track.isCoasted) " • TRK" else ""
+            val caption = "#${track.trackId} ${CoordinateMapper.formatDetectionLabel(track.label, track.confidence)}$distSuffix$coastSuffix"
             val headerMeasured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
 
             val showBigSpeed = telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null
@@ -500,13 +528,14 @@ fun LiveDetectionPanel(
                                         .background(itemColor, CircleShape)
                                 )
                                 Column {
+                                    val coastTag = if (track.isCoasted) " • TRK" else ""
                                     Text(
-                                        text = "#${track.trackId} ${track.label.uppercase()} $pct%$distLabel",
+                                        text = "#${track.trackId} ${track.label.uppercase()} $pct%$distLabel$coastTag",
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold
                                         ),
-                                        color = TextPrimary,
+                                        color = if (track.isCoasted) TextSecondary else TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

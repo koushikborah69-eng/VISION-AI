@@ -1,6 +1,9 @@
 package com.visionai.smartcamera.data.model
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.util.Log
 import com.visionai.smartcamera.domain.logic.CocoLabels
 import com.visionai.smartcamera.domain.logic.DetectionPostProcessor
@@ -21,6 +24,7 @@ import java.util.concurrent.Executors
 
 private const val TAG = "LiteRtObjectDetector"
 private const val DEFAULT_MAX_DETECTIONS = 25
+private const val EARLY_VEHICLE_MIN_CONF = 0.28f
 
 /**
  * On-device object detector using org.tensorflow.lite.Interpreter bundled inside
@@ -51,6 +55,10 @@ class LiteRtObjectDetector {
     private var outputSlotMap: OutputSlotMap = OutputSlotMap()
 
     private var pixelBuffer: IntArray = IntArray(0)
+    private var reusableScaledBitmap: Bitmap? = null
+    private var reusableCanvas: Canvas? = null
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dstRect = Rect()
     private var activeLabels: List<String> = CocoLabels.EFFICIENTDET_COCO_90_LABELS
     private var activeAcceleratorName: String = "CPU"
     private var inputSpecSummary: String = ""
@@ -234,29 +242,27 @@ class LiteRtObjectDetector {
         }
 
         val startNs = System.nanoTime()
-        val scaled = try {
-            if (bitmap.width == inputWidth && bitmap.height == inputHeight) {
+        val argbBitmap = try {
+            if (bitmap.width == inputWidth && bitmap.height == inputHeight && bitmap.config == Bitmap.Config.ARGB_8888) {
                 bitmap
             } else {
-                Bitmap.createScaledBitmap(bitmap, inputWidth, inputHeight, true)
+                val target = reusableScaledBitmap?.takeIf {
+                    !it.isRecycled && it.width == inputWidth && it.height == inputHeight
+                } ?: Bitmap.createBitmap(inputWidth, inputHeight, Bitmap.Config.ARGB_8888).also {
+                    reusableScaledBitmap = it
+                    reusableCanvas = Canvas(it)
+                    dstRect.set(0, 0, inputWidth, inputHeight)
+                }
+                val canvas = reusableCanvas ?: Canvas(target).also { reusableCanvas = it }
+                canvas.drawBitmap(bitmap, null, dstRect, scalePaint)
+                target
             }
         } catch (e: Throwable) {
             val msg = "Bitmap resize failed (${bitmap.width}x${bitmap.height}→${inputWidth}x$inputHeight): ${e.localizedMessage}"
             Log.e(TAG, msg, e)
             return@withContext InferenceResult(emptyList(), errorMessage = msg)
         }
-
-        val argbBitmap = if (scaled.config == Bitmap.Config.ARGB_8888) {
-            scaled
-        } else {
-            runCatching { scaled.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: run {
-                if (scaled !== bitmap) scaled.recycle()
-                return@withContext InferenceResult(
-                    emptyList(),
-                    errorMessage = "Failed to convert camera bitmap to ARGB_8888 (was ${scaled.config})."
-                )
-            }
-        }
+        val scaled = argbBitmap
 
         return@withContext try {
             fillInputBuffer(argbBitmap, inputWidth, inputHeight, inBuf)
@@ -307,6 +313,11 @@ class LiteRtObjectDetector {
             }
             val topLabel = if (topIdx >= 0) CocoLabels.resolveLabel(topIdx, activeLabels) else ""
 
+            val earlyVehicleThr = if (confidenceThreshold <= 0.60f) {
+                minOf(confidenceThreshold, EARLY_VEHICLE_MIN_CONF)
+            } else {
+                confidenceThreshold
+            }
             val detections = DetectionPostProcessor.parseSsdOutputs(
                 boxesFlat = boxes,
                 classesFlat = classes,
@@ -315,7 +326,8 @@ class LiteRtObjectDetector {
                 confidenceThreshold = confidenceThreshold,
                 maxDetections = maxDetections,
                 timestampMs = timestampMs,
-                labels = activeLabels
+                labels = activeLabels,
+                earlyVehicleThreshold = earlyVehicleThr
             )
 
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -355,8 +367,9 @@ class LiteRtObjectDetector {
                 errorMessage = msg
             )
         } finally {
-            if (argbBitmap !== scaled) argbBitmap.recycle()
-            if (scaled !== bitmap) scaled.recycle()
+            // Keep reusableScaledBitmap alive across frames to avoid GC spikes on low-RAM devices
+            if (argbBitmap !== scaled && argbBitmap !== reusableScaledBitmap) argbBitmap.recycle()
+            if (scaled !== bitmap && scaled !== reusableScaledBitmap) scaled.recycle()
         }
     }
 
@@ -546,6 +559,9 @@ class LiteRtObjectDetector {
         inputByteBuffer = null
         outputBuffers = emptyArray()
         pixelBuffer = IntArray(0)
+        runCatching { reusableScaledBitmap?.takeIf { !it.isRecycled }?.recycle() }
+        reusableScaledBitmap = null
+        reusableCanvas = null
         inputSpecSummary = ""
         outputSpecSummary = ""
         totalInferences = 0L

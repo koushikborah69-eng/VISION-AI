@@ -12,6 +12,10 @@ object DetectionPostProcessor {
      * - classes: [1, N] zero-based class indices
      * - scores: [1, N] confidence [0..1]
      * - count: number of valid detections (up to N)
+     *
+     * Supports optional [earlyVehicleThreshold] to improve early recall of distant
+     * approaching/departing road vehicles (car, bike, bus, truck) and pedestrians
+     * without lowering thresholds for unrelated indoor clutter.
      */
     fun parseSsdOutputs(
         boxesFlat: FloatArray,
@@ -22,8 +26,10 @@ object DetectionPostProcessor {
         maxDetections: Int,
         timestampMs: Long,
         labels: List<String>? = null,
-        iouThreshold: Float = 0.45f
+        iouThreshold: Float = 0.45f,
+        earlyVehicleThreshold: Float = confidenceThreshold
     ): List<DetectedObject> {
+        val activeLabels = labels?.takeIf { it.isNotEmpty() } ?: CocoLabels.EFFICIENTDET_COCO_90_LABELS
         val count = minOf(
             detectionCount.coerceAtLeast(0),
             scoresFlat.size,
@@ -33,13 +39,28 @@ object DetectionPostProcessor {
         val candidates = ArrayList<DetectedObject>(count)
         for (i in 0 until count) {
             val score = scoresFlat[i]
-            if (!score.isFinite() || score < confidenceThreshold || score > 1.0f) continue
+            if (!score.isFinite() || score <= 0f || score > 1.0f) continue
+
+            val classIdx = classesFlat[i].toInt()
+            if (classIdx < 0 || classIdx >= activeLabels.size) continue
+            val label = CocoLabels.resolveLabel(classIdx, activeLabels)
+            if (CocoLabels.isPlaceholderLabel(label)) continue
+            val category = ObjectCategory.fromLabel(label)
+
+            val isEarlyPriorityTarget = category.isVehicle || category == ObjectCategory.HUMAN
+            val effectiveThreshold = if (isEarlyPriorityTarget) {
+                minOf(confidenceThreshold, earlyVehicleThreshold)
+            } else {
+                confidenceThreshold
+            }
+            if (score < effectiveThreshold) continue
 
             val base = i * 4
             val ymin = boxesFlat[base]
             val xmin = boxesFlat[base + 1]
             val ymax = boxesFlat[base + 2]
             val xmax = boxesFlat[base + 3]
+            if (!ymin.isFinite() || !xmin.isFinite() || !ymax.isFinite() || !xmax.isFinite()) continue
             val box = NormalizedBox(
                 left = minOf(xmin, xmax),
                 top = minOf(ymin, ymax),
@@ -47,13 +68,10 @@ object DetectionPostProcessor {
                 bottom = maxOf(ymin, ymax)
             ).clamped()
 
-            if (box.width < 0.01f || box.height < 0.01f) continue
+            // Allow smaller boxes for distant vehicles/pedestrians while discarding degenerate slivers
+            val minSide = if (isEarlyPriorityTarget) 0.008f else 0.012f
+            if (box.width < minSide || box.height < minSide) continue
 
-            val classIdx = classesFlat[i].toInt()
-            if (classIdx < 0) continue
-            val label = CocoLabels.resolveLabel(classIdx, labels)
-            if (CocoLabels.isPlaceholderLabel(label)) continue
-            val category = ObjectCategory.fromLabel(label)
             candidates += DetectedObject(
                 label = label,
                 category = category,
@@ -72,7 +90,7 @@ object DetectionPostProcessor {
     fun nonMaxSuppression(
         detections: List<DetectedObject>,
         iouThreshold: Float = 0.45f,
-        maxDetections: Int = 12
+        maxDetections: Int = 20
     ): List<DetectedObject> {
         if (detections.isEmpty()) return emptyList()
         val sorted = detections.sortedByDescending { it.confidence }

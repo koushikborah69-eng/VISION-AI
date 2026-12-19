@@ -50,7 +50,8 @@ data class TrackedObject(
     val consecutiveHits: Int,
     val missedFrames: Int = 0,
     val velocityXPerSec: Float = 0f,
-    val velocityYPerSec: Float = 0f
+    val velocityYPerSec: Float = 0f,
+    val isCoasted: Boolean = false
 )
 
 enum class SceneEnvironment(val displayLabel: String, val hindiLabel: String) {
@@ -202,8 +203,8 @@ data class InstalledModelInfo(
 
 data class AppSettings(
     val inferenceFps: Int = 6,
-    val confidenceThreshold: Float = 0.45f,
-    val maxDetections: Int = 12,
+    val confidenceThreshold: Float = 0.35f,
+    val maxDetections: Int = 20,
     val useGpuAcceleration: Boolean = true,
     val autoSaveDashcamAlerts: Boolean = false,
     val hudGridEnabled: Boolean = true

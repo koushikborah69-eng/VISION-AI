@@ -39,7 +39,7 @@ class MemoryEventRecorder(
             val confOk = track.confidence >= maxOf(minConfidence, confidenceThreshold)
             val stableOk = track.consecutiveHits >= minConsecutiveHits ||
                 track.confidence >= instantSaveConfidence
-            labelOk && confOk && stableOk
+            !track.isCoasted && labelOk && confOk && stableOk
         }
         if (eligible.isEmpty()) return emptyList()
 

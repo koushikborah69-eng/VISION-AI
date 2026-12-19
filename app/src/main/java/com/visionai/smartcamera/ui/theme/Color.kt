@@ -17,6 +17,13 @@ val NeonMint = Color(0xFF00E676)
 val HazardAmber = Color(0xFFFFB300)
 val AlertCrimson = Color(0xFFFF3D57)
 
+val CategoryYellow = Color(0xFFFFEA00)
+val CategoryOrange = Color(0xFFFF9100)
+val CategoryLime = Color(0xFFB2FF59)
+val CategoryViolet = Color(0xFFB388FF)
+val CategoryTeal = Color(0xFF64FFDA)
+val CategoryCoral = Color(0xFFFF80AB)
+
 val TextPrimary = Color(0xFFEAF4FF)
 val TextSecondary = Color(0xFF9BB2D1)
 val TextMuted = Color(0xFF637B9D)
