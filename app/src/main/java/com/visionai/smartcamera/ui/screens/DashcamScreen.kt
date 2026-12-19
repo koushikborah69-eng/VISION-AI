@@ -22,19 +22,15 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -48,17 +44,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.HazardSeverity
 import com.visionai.smartcamera.ui.components.HolographicScannerOverlay
 import com.visionai.smartcamera.ui.components.MissingModelBanner
+import com.visionai.smartcamera.ui.components.SpeedCalibrationDialog
 import com.visionai.smartcamera.ui.components.VisionTopBar
 import com.visionai.smartcamera.ui.theme.AlertCrimson
 import com.visionai.smartcamera.ui.theme.DeepNavy
 import com.visionai.smartcamera.ui.theme.HazardAmber
 import com.visionai.smartcamera.ui.theme.HologramCyan
 import com.visionai.smartcamera.ui.theme.NavySurface
-import com.visionai.smartcamera.ui.theme.NeonMint
 import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
 import com.visionai.smartcamera.ui.theme.TextSecondary
@@ -149,7 +144,8 @@ fun DashcamScreen(
                     frameWidth = analysisFrameSize.first,
                     frameHeight = analysisFrameSize.second,
                     safeTopPx = safeTop,
-                    safeBottomPx = safeBottom
+                    safeBottomPx = safeBottom,
+                    telemetries = telemetries
                 )
 
                 if (hazards.isNotEmpty()) {
@@ -191,7 +187,7 @@ fun DashcamScreen(
                         text = if (cameraState.isRecording) {
                             "RECORDING • ${cameraState.recordingDurationSec}s"
                         } else {
-                            "Vehicles Tracked: ${telemetries.size}"
+                            "Objects Tracked: ${telemetries.size}"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (cameraState.isRecording) AlertCrimson else HologramCyan
@@ -268,7 +264,7 @@ fun DashcamScreen(
                 if (telemetries.isEmpty()) {
                     item {
                         Text(
-                            text = "No vehicles currently detected in dashcam view.",
+                            text = "No vehicles or pedestrians currently detected in dashcam view.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(top = 8.dp)
@@ -276,38 +272,53 @@ fun DashcamScreen(
                     }
                 } else {
                     items(telemetries, key = { it.trackId }) { item ->
+                        val accent = com.visionai.smartcamera.ui.components.detectionOverlayColor(item.category)
                         Surface(
                             color = NavySurface,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, HologramCyan.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "#${item.trackId} ${item.label.uppercase()} (${(item.confidence * 100).toInt()}%)",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.titleSmall,
                                         color = TextPrimary
                                     )
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = item.estimatedSpeedKmh?.let { "${"%.1f".format(it)} km/h (est.)" }
-                                            ?: "Speed N/A",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (item.isSpeedAvailable) NeonMint else HazardAmber
+                                        text = "Dist: " + (item.estimatedDistanceMeters?.let {
+                                            "~${"%.1f".format(it)}m (${item.distanceMethod})"
+                                        } ?: "N/A"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                    Text(
+                                        text = item.speedStatusNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.isSpeedAvailable) accent else HazardAmber
                                     )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Distance: " + (item.estimatedDistanceMeters?.let {
-                                        "~${"%.1f".format(it)} m (estimated)"
-                                    } ?: "Unavailable") + " • ${item.speedStatusNote}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = item.estimatedSpeedKmh?.let { "${it.toInt()} km/h" } ?: "--",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = if (item.isSpeedAvailable) accent else HazardAmber
+                                    )
+                                    Text(
+                                        text = item.speedReliability.badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -317,8 +328,9 @@ fun DashcamScreen(
     }
 
     if (showCalibrationDialog) {
-        CalibrationDialog(
+        SpeedCalibrationDialog(
             initial = calibration,
+            activeFrameWidth = analysisFrameSize.first.takeIf { it > 0 } ?: calibration.frameWidthPx,
             onDismiss = { showCalibrationDialog = false },
             onSave = { updated ->
                 viewModel.updateCalibration(updated)
@@ -326,82 +338,4 @@ fun DashcamScreen(
             }
         )
     }
-}
-
-@Composable
-private fun CalibrationDialog(
-    initial: CameraCalibrationConfig,
-    onDismiss: () -> Unit,
-    onSave: (CameraCalibrationConfig) -> Unit
-) {
-    var calibrated by remember { mutableStateOf(initial.isCalibrated) }
-    var focalText by remember {
-        mutableStateOf(if (initial.focalLengthPx > 0f) initial.focalLengthPx.toString() else "720")
-    }
-    var heightText by remember { mutableStateOf(initial.cameraHeightMeters.toString()) }
-    var egoSpeedKmhText by remember { mutableStateOf((initial.egoSpeedMetersPerSec * 3.6f).toInt().toString()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = NavySurface,
-        title = { Text("Dashcam Calibration", color = TextPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Enable Calibrated Estimates", color = TextPrimary)
-                    Switch(checked = calibrated, onCheckedChange = { calibrated = it })
-                }
-                OutlinedTextField(
-                    value = focalText,
-                    onValueChange = { focalText = it },
-                    label = { Text("Camera Focal Length (px)") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { heightText = it },
-                    label = { Text("Mount Height (meters)") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = egoSpeedKmhText,
-                    onValueChange = { egoSpeedKmhText = it },
-                    label = { Text("Reference Ego Speed (km/h)") },
-                    singleLine = true
-                )
-                Text(
-                    text = "Only enable when you have measured your device lens focal length. Speed & distance remain clearly labeled as estimates.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val focal = focalText.toFloatOrNull() ?: 0f
-                    val height = heightText.toFloatOrNull() ?: 1.25f
-                    val egoMps = (egoSpeedKmhText.toFloatOrNull() ?: 0f) / 3.6f
-                    onSave(
-                        initial.copy(
-                            isCalibrated = calibrated && focal > 0f,
-                            focalLengthPx = focal,
-                            cameraHeightMeters = height,
-                            egoSpeedMetersPerSec = egoMps
-                        )
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = HologramCyan, contentColor = ObsidianBlack)
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) }
-        }
-    )
 }

@@ -45,6 +45,7 @@ class SettingsRepository(private val context: Context) {
         val CAL_FOCAL_PX = floatPreferencesKey("cal_focal_px")
         val CAL_HEIGHT_M = floatPreferencesKey("cal_height_m")
         val CAL_EGO_SPEED = floatPreferencesKey("cal_ego_speed")
+        val CAL_HORIZON_Y = floatPreferencesKey("cal_horizon_y")
 
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
 
@@ -89,7 +90,8 @@ class SettingsRepository(private val context: Context) {
             isCalibrated = prefs[Keys.CAL_IS_CALIBRATED] ?: false,
             focalLengthPx = prefs[Keys.CAL_FOCAL_PX] ?: 0f,
             cameraHeightMeters = prefs[Keys.CAL_HEIGHT_M] ?: 1.25f,
-            egoSpeedMetersPerSec = prefs[Keys.CAL_EGO_SPEED] ?: 0f
+            egoSpeedMetersPerSec = prefs[Keys.CAL_EGO_SPEED] ?: 0f,
+            horizonYRatio = prefs[Keys.CAL_HORIZON_Y] ?: 0.50f
         )
     }
 
@@ -167,6 +169,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CAL_FOCAL_PX] = config.focalLengthPx.coerceAtLeast(0f)
             prefs[Keys.CAL_HEIGHT_M] = config.cameraHeightMeters.coerceIn(0.4f, 4.0f)
             prefs[Keys.CAL_EGO_SPEED] = config.egoSpeedMetersPerSec.coerceAtLeast(0f)
+            prefs[Keys.CAL_HORIZON_Y] = config.horizonYRatio.coerceIn(0.30f, 0.70f)
         }
     }
 

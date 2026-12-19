@@ -81,6 +81,7 @@ import com.visionai.smartcamera.ui.components.HolographicScannerOverlay
 import com.visionai.smartcamera.ui.components.LiveDetectionPanel
 import com.visionai.smartcamera.ui.components.MissingModelBanner
 import com.visionai.smartcamera.ui.components.ModelStatusBadge
+import com.visionai.smartcamera.ui.components.SpeedCalibrationDialog
 import com.visionai.smartcamera.ui.theme.AlertCrimson
 import com.visionai.smartcamera.ui.theme.DeepNavy
 import com.visionai.smartcamera.ui.theme.ElectricBlue
@@ -139,6 +140,9 @@ fun MainCameraScreen(
     val cameraState by viewModel.cameraState.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
     val trackedObjects by viewModel.trackedObjects.collectAsStateWithLifecycle()
+    val telemetries by viewModel.vehicleTelemetries.collectAsStateWithLifecycle()
+    val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
+    val sceneConditions by viewModel.sceneConditions.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanningEnabled.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
@@ -161,6 +165,7 @@ fun MainCameraScreen(
 
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var showOpticsControls by remember { mutableStateOf(false) }
+    var showCalibrationDialog by remember { mutableStateOf(false) }
     var topHudHeightPx by remember { mutableIntStateOf(0) }
     var bottomHudHeightPx by remember { mutableIntStateOf(0) }
 
@@ -231,7 +236,8 @@ fun MainCameraScreen(
             frameWidth = analysisFrameSize.first,
             frameHeight = analysisFrameSize.second,
             safeTopPx = topHudHeightPx.toFloat(),
-            safeBottomPx = bottomHudHeightPx.toFloat()
+            safeBottomPx = bottomHudHeightPx.toFloat(),
+            telemetries = telemetries
         )
 
         // Top HUD Controls
@@ -365,12 +371,17 @@ fun MainCameraScreen(
                 } else {
                     "No detections yet"
                 }
+                val condFlags = buildList {
+                    if (sceneConditions.isLowLight) add("LOW LIGHT")
+                    if (sceneConditions.isMotionBlurred) add("BLUR")
+                }
+                val condSuffix = if (condFlags.isNotEmpty()) " • ${condFlags.joinToString("/")}" else ""
                 val diagLine = if (!isScanning) {
                     "Detection paused • ${ready.inputWidth}x${ready.inputHeight} ${ready.inputType}"
                 } else if (framesAnalyzed == 0L) {
                     "Waiting for camera frames... (rx=${cameraState.analysisFramesReceived})"
                 } else {
-                    "${ready.inputWidth}x${ready.inputHeight} ${ready.inputType} • ${framesAnalyzed}f • ${lastInferenceMs}ms • $topText"
+                    "${analysisFrameSize.first}x${analysisFrameSize.second}→${ready.inputWidth} • ${framesAnalyzed}f • ${lastInferenceMs}ms • $topText$condSuffix"
                 }
                 Surface(
                     color = DeepNavy.copy(alpha = 0.78f),
@@ -422,7 +433,10 @@ fun MainCameraScreen(
                 tracks = trackedObjects,
                 isScanning = isScanning,
                 isModelReady = modelStatus is com.visionai.smartcamera.domain.model.ModelStatus.Ready,
-                confidenceThreshold = appSettings.confidenceThreshold
+                confidenceThreshold = appSettings.confidenceThreshold,
+                telemetries = telemetries,
+                isCalibrated = calibration.isCalibrated,
+                onOpenCalibration = { showCalibrationDialog = true }
             )
 
             AnimatedVisibility(visible = showOpticsControls) {
@@ -606,6 +620,18 @@ fun MainCameraScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 172.dp)
+        )
+    }
+
+    if (showCalibrationDialog) {
+        SpeedCalibrationDialog(
+            initial = calibration,
+            activeFrameWidth = analysisFrameSize.first.takeIf { it > 0 } ?: calibration.frameWidthPx,
+            onDismiss = { showCalibrationDialog = false },
+            onSave = { updated ->
+                viewModel.updateCalibration(updated)
+                showCalibrationDialog = false
+            }
         )
     }
 }

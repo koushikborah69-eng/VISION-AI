@@ -83,6 +83,13 @@ data class DashcamHazard(
     val estimatedDistanceMeters: Float? = null
 )
 
+enum class SpeedReliability(val badgeLabel: String) {
+    CALIBRATED_ESTIMATE("ESTIMATED"),
+    ACQUIRING("ACQUIRING"),
+    UNCALIBRATED("UNCALIBRATED"),
+    UNAVAILABLE("N/A")
+}
+
 data class VehicleTelemetry(
     val trackId: Int,
     val label: String,
@@ -93,7 +100,10 @@ data class VehicleTelemetry(
     val isDistanceEstimated: Boolean,
     val estimatedSpeedKmh: Float?,
     val isSpeedAvailable: Boolean,
-    val speedStatusNote: String
+    val speedStatusNote: String,
+    val speedReliability: SpeedReliability = if (isSpeedAvailable) SpeedReliability.CALIBRATED_ESTIMATE else SpeedReliability.UNCALIBRATED,
+    val isStationary: Boolean = false,
+    val distanceMethod: String = "unavailable"
 )
 
 data class CameraCalibrationConfig(
@@ -102,7 +112,18 @@ data class CameraCalibrationConfig(
     val cameraHeightMeters: Float = 1.25f,
     val egoSpeedMetersPerSec: Float = 0f,
     val frameWidthPx: Int = 640,
-    val frameHeightPx: Int = 480
+    val frameHeightPx: Int = 480,
+    val horizonYRatio: Float = 0.50f
+)
+
+data class SceneConditionMetrics(
+    val meanLuminance: Float = 128f,
+    val sharpnessScore: Float = 40f,
+    val cameraShiftXNorm: Float = 0f,
+    val cameraShiftYNorm: Float = 0f,
+    val isLowLight: Boolean = false,
+    val isMotionBlurred: Boolean = false,
+    val timestampMs: Long = 0L
 )
 
 enum class OcrScriptFilter(val displayName: String) {

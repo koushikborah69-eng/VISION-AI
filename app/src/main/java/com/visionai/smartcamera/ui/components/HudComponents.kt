@@ -68,7 +68,9 @@ import com.visionai.smartcamera.domain.logic.CoordinateMapper
 import com.visionai.smartcamera.domain.logic.LabelPlacement
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.ObjectCategory
+import com.visionai.smartcamera.domain.model.SpeedReliability
 import com.visionai.smartcamera.domain.model.TrackedObject
+import com.visionai.smartcamera.domain.model.VehicleTelemetry
 import com.visionai.smartcamera.ui.theme.AlertCrimson
 import com.visionai.smartcamera.ui.theme.DeepNavy
 import com.visionai.smartcamera.ui.theme.ElectricBlue
@@ -101,9 +103,11 @@ fun HolographicScannerOverlay(
     frameHeight: Int = 0,
     safeTopPx: Float = 0f,
     safeBottomPx: Float = 0f,
+    telemetries: List<VehicleTelemetry> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
+    val telemetryById = telemetries.associateBy { it.trackId }
     val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
     val scanProgress by infiniteTransition.animateFloat(
         initialValue = 0.08f,
@@ -243,13 +247,55 @@ fun HolographicScannerOverlay(
             }
         }
 
-        // Pass 2: Draw high-contrast labels above each box (or inside top edge if near top bar).
+        // Pass 2: Draw high-contrast labels & BIG speed numbers above each box
+        // (or inside top edge if near the top HUD bar) without overlapping.
+        val speedStyle = TextStyle(
+            color = ObsidianBlack,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 21.sp
+        )
+        val subTagStyle = TextStyle(
+            color = ObsidianBlack.copy(alpha = 0.85f),
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp
+        )
+
         for ((track, mapped) in visibleItems) {
             val boxColor = detectionOverlayColor(track.category)
-            val caption = CoordinateMapper.formatDetectionLabel(track.label, track.confidence)
-            val measured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
-            val pillW = measured.size.width + padH * 2f
-            val pillH = measured.size.height + padV * 2f
+            val telemetry = telemetryById[track.trackId]
+            val distSuffix = telemetry?.estimatedDistanceMeters?.let { " • ${"%.1f".format(it)}m" }.orEmpty()
+            val caption = "#${track.trackId} ${CoordinateMapper.formatDetectionLabel(track.label, track.confidence)}$distSuffix"
+            val headerMeasured = textMeasurer.measure(caption, style = labelStyle, maxLines = 1)
+
+            val showBigSpeed = telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null
+            val speedText = if (showBigSpeed) {
+                "${telemetry.estimatedSpeedKmh.toInt()} km/h"
+            } else {
+                null
+            }
+            val speedMeasured = speedText?.let { textMeasurer.measure(it, style = speedStyle, maxLines = 1) }
+
+            val reliabilityTag = when {
+                showBigSpeed -> "EST."
+                telemetry?.speedReliability == SpeedReliability.ACQUIRING -> "ACQUIRING..."
+                telemetry?.speedReliability == SpeedReliability.UNCALIBRATED -> "UNCALIBRATED"
+                else -> null
+            }
+            val tagMeasured = reliabilityTag?.let { textMeasurer.measure(it, style = subTagStyle, maxLines = 1) }
+
+            val contentW = maxOf(
+                headerMeasured.size.width,
+                (speedMeasured?.size?.width ?: 0) + (tagMeasured?.size?.width ?: 0) + if (speedMeasured != null && tagMeasured != null) 6.dp.toPx().toInt() else 0
+            )
+            val secondLineH = when {
+                speedMeasured != null -> maxOf(speedMeasured.size.height, tagMeasured?.size?.height ?: 0) + 1.dp.toPx().toInt()
+                tagMeasured != null -> tagMeasured.size.height + 1.dp.toPx().toInt()
+                else -> 0
+            }
+            val pillW = contentW + padH * 2f
+            val pillH = headerMeasured.size.height + secondLineH + padV * 2f
 
             val placement = CoordinateMapper.computeLabelPlacement(
                 box = mapped,
@@ -267,9 +313,9 @@ fun HolographicScannerOverlay(
 
             // Solid pill background + crisp dark border for maximum readability
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.80f),
-                topLeft = Offset(placement.left - 1.dp.toPx(), placement.top - 1.dp.toPx()),
-                size = Size(pillW + 2.dp.toPx(), pillH + 2.dp.toPx()),
+                color = Color.Black.copy(alpha = 0.85f),
+                topLeft = Offset(placement.left - 1.5.dp.toPx(), placement.top - 1.5.dp.toPx()),
+                size = Size(pillW + 3.dp.toPx(), pillH + 3.dp.toPx()),
                 cornerRadius = pillCorner
             )
             drawRoundRect(
@@ -279,9 +325,29 @@ fun HolographicScannerOverlay(
                 cornerRadius = pillCorner
             )
             drawText(
-                textLayoutResult = measured,
+                textLayoutResult = headerMeasured,
                 topLeft = Offset(placement.left + padH, placement.top + padV)
             )
+            if (speedMeasured != null) {
+                val speedTop = placement.top + padV + headerMeasured.size.height
+                drawText(
+                    textLayoutResult = speedMeasured,
+                    topLeft = Offset(placement.left + padH, speedTop)
+                )
+                if (tagMeasured != null) {
+                    val tagLeft = placement.left + padH + speedMeasured.size.width + 6.dp.toPx()
+                    val tagTop = speedTop + (speedMeasured.size.height - tagMeasured.size.height) * 0.5f
+                    drawText(
+                        textLayoutResult = tagMeasured,
+                        topLeft = Offset(tagLeft, tagTop)
+                    )
+                }
+            } else if (tagMeasured != null) {
+                drawText(
+                    textLayoutResult = tagMeasured,
+                    topLeft = Offset(placement.left + padH, placement.top + padV + headerMeasured.size.height + 1.dp.toPx())
+                )
+            }
         }
     }
 }
@@ -292,9 +358,13 @@ fun LiveDetectionPanel(
     isScanning: Boolean,
     isModelReady: Boolean,
     confidenceThreshold: Float,
+    telemetries: List<VehicleTelemetry> = emptyList(),
+    isCalibrated: Boolean = false,
+    onOpenCalibration: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val sorted = tracks.sortedByDescending { it.confidence }
+    val telemetryById = telemetries.associateBy { it.trackId }
     val hasDetections = sorted.isNotEmpty()
     val accentColor = if (hasDetections) NeonMint else HologramCyan
 
@@ -344,13 +414,33 @@ fun LiveDetectionPanel(
                         softWrap = false
                     )
                 }
-                Text(
-                    text = "≥${(confidenceThreshold * 100f).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenCalibration != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = onOpenCalibration,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("panel_calibrate_button")
+                        ) {
+                            Text(
+                                text = if (isCalibrated) "CALIBRATED" else "CALIBRATE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isCalibrated) NeonMint else HazardAmber,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Text(
+                        text = "≥${(confidenceThreshold * 100f).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             if (!hasDetections) {
@@ -368,13 +458,15 @@ fun LiveDetectionPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 112.dp)
+                        .heightIn(max = 140.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     sorted.forEach { track ->
                         val itemColor = detectionOverlayColor(track.category)
                         val pct = (track.confidence * 100f).toInt().coerceIn(0, 100)
+                        val telemetry = telemetryById[track.trackId]
+                        val distLabel = telemetry?.estimatedDistanceMeters?.let { " • ~${"%.1f".format(it)}m" }.orEmpty()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -392,33 +484,69 @@ fun LiveDetectionPanel(
                                         .size(10.dp)
                                         .background(itemColor, CircleShape)
                                 )
-                                Text(
-                                    text = track.label.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column {
+                                    Text(
+                                        text = "#${track.trackId} ${track.label.uppercase()} $pct%$distLabel",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (telemetry != null) {
+                                        Text(
+                                            text = if (telemetry.isSpeedAvailable) {
+                                                if (telemetry.isStationary) "Stationary (est.)" else "Estimated speed"
+                                            } else {
+                                                telemetry.speedReliability.badgeLabel
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (telemetry.isSpeedAvailable) itemColor else HazardAmber,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
-                            Surface(
-                                color = itemColor.copy(alpha = 0.20f),
-                                shape = RoundedCornerShape(6.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, itemColor.copy(alpha = 0.65f))
-                            ) {
-                                Text(
-                                    text = "$pct%",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = itemColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
+                            if (telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null) {
+                                Surface(
+                                    color = itemColor.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.5.dp, itemColor)
+                                ) {
+                                    Text(
+                                        text = "${telemetry.estimatedSpeedKmh.toInt()} km/h",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 19.sp
+                                        ),
+                                        color = itemColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    color = itemColor.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, itemColor.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = telemetry?.speedReliability?.badgeLabel ?: "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (telemetry != null) HazardAmber else itemColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }

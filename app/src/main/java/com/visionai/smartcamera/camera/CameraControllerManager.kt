@@ -162,7 +162,7 @@ class CameraControllerManager(
                     .setAspectRatioStrategy(sharedAspectRatio)
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(640, 480),
+                            Size(1280, 960),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
                     )

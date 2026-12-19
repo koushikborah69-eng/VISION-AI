@@ -3,11 +3,18 @@ package com.visionai.smartcamera.domain.logic
 import com.visionai.smartcamera.domain.model.DetectedObject
 import com.visionai.smartcamera.domain.model.NormalizedBox
 import com.visionai.smartcamera.domain.model.TrackedObject
+import kotlin.math.hypot
 
+/**
+ * Multi-object tracker combining IoU association, velocity-predicted re-identification
+ * for fast/distant small objects, and temporary occlusion retention without emitting
+ * stale bounding boxes on live frames.
+ */
 class ObjectTracker(
     private val iouMatchThreshold: Float = 0.30f,
     private val maxMissedFrames: Int = 4,
-    private val smoothingAlpha: Float = 0.65f
+    private val smoothingAlpha: Float = 0.65f,
+    private val maxCenterDistanceNorm: Float = 0.14f
 ) {
     private var nextTrackId = 1
     private val activeTracks = mutableMapOf<Int, TrackedObject>()
@@ -22,14 +29,47 @@ class ObjectTracker(
         val sortedDetections = detections.sortedByDescending { it.confidence }
         for (detection in sortedDetections) {
             var bestTrackId: Int? = null
-            var bestIou = iouMatchThreshold
+            var bestScore = Float.NEGATIVE_INFINITY
 
             for (trackId in unmatchedTrackIds) {
                 val track = activeTracks[trackId] ?: continue
-                if (track.category != detection.category && track.label != detection.label) continue
-                val iou = track.boundingBox.iou(detection.boundingBox)
-                if (iou > bestIou) {
-                    bestIou = iou
+                val sameLabel = track.label.equals(detection.label, ignoreCase = true)
+                val sameCategory = track.category == detection.category
+                if (!sameLabel && !sameCategory) continue
+
+                val dtSec = ((timestampMs - track.lastSeenMs).coerceAtLeast(0L)) / 1000f
+                val predictedBox = predictBox(track, dtSec)
+                val iou = maxOf(
+                    track.boundingBox.iou(detection.boundingBox),
+                    predictedBox.iou(detection.boundingBox)
+                )
+
+                val centerDist = hypot(
+                    predictedBox.centerX - detection.boundingBox.centerX,
+                    predictedBox.centerY - detection.boundingBox.centerY
+                )
+                val areaPrev = track.boundingBox.area.coerceAtLeast(1e-5f)
+                val areaCurr = detection.boundingBox.area.coerceAtLeast(1e-5f)
+                val areaRatio = minOf(areaPrev, areaCurr) / maxOf(areaPrev, areaCurr)
+
+                // Match by IoU first; fallback to predicted-center distance for distant small objects
+                // or brief occlusion where consecutive frames have little/no overlap.
+                val iouValid = iou > iouMatchThreshold
+                val reidValid = sameLabel &&
+                    areaRatio >= 0.35f &&
+                    centerDist <= maxCenterDistanceNorm * (1f + (track.missedFrames * 0.25f)).coerceAtMost(2.0f)
+
+                if (!iouValid && !reidValid) continue
+
+                val labelBonus = if (sameLabel) 0.25f else 0f
+                val score = if (iouValid) {
+                    iou + labelBonus + 1.0f
+                } else {
+                    (1f - (centerDist / (maxCenterDistanceNorm * 2.2f))).coerceAtLeast(0f) + labelBonus
+                }
+
+                if (score > bestScore) {
+                    bestScore = score
                     bestTrackId = trackId
                 }
             }
@@ -39,8 +79,10 @@ class ObjectTracker(
                 val prev = activeTracks.getValue(bestTrackId)
                 val dtSec = ((timestampMs - prev.lastSeenMs).coerceAtLeast(1L)) / 1000f
                 val smoothedBox = smoothBox(prev.boundingBox, detection.boundingBox)
-                val vx = (smoothedBox.centerX - prev.boundingBox.centerX) / dtSec
-                val vy = (smoothedBox.centerY - prev.boundingBox.centerY) / dtSec
+                val vxRaw = (smoothedBox.centerX - prev.boundingBox.centerX) / dtSec
+                val vyRaw = (smoothedBox.centerY - prev.boundingBox.centerY) / dtSec
+                val vx = (prev.velocityXPerSec * 0.4f) + (vxRaw * 0.6f)
+                val vy = (prev.velocityYPerSec * 0.4f) + (vyRaw * 0.6f)
                 val updated = prev.copy(
                     label = detection.label,
                     category = detection.category,
@@ -85,6 +127,18 @@ class ObjectTracker(
         }
 
         return updatedTracks.sortedByDescending { it.confidence }
+    }
+
+    private fun predictBox(track: TrackedObject, dtSec: Float): NormalizedBox {
+        if (dtSec <= 0f || dtSec > 1.5f) return track.boundingBox
+        val dx = (track.velocityXPerSec * dtSec).coerceIn(-0.25f, 0.25f)
+        val dy = (track.velocityYPerSec * dtSec).coerceIn(-0.25f, 0.25f)
+        return NormalizedBox(
+            left = track.boundingBox.left + dx,
+            top = track.boundingBox.top + dy,
+            right = track.boundingBox.right + dx,
+            bottom = track.boundingBox.bottom + dy
+        ).clamped()
     }
 
     @Synchronized

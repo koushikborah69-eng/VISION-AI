@@ -30,6 +30,7 @@ import com.visionai.smartcamera.data.preferences.SettingsRepository
 import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
 import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
+import com.visionai.smartcamera.domain.logic.CameraMotionEstimator
 import com.visionai.smartcamera.domain.logic.DashcamKinematicsEngine
 import com.visionai.smartcamera.domain.logic.MemoryEventRecorder
 import com.visionai.smartcamera.domain.logic.MemoryQueryEngine
@@ -48,6 +49,7 @@ import com.visionai.smartcamera.domain.model.OcrScanResult
 import com.visionai.smartcamera.domain.model.OcrScriptFilter
 import com.visionai.smartcamera.domain.model.PrivacySettings
 import com.visionai.smartcamera.domain.model.SceneAnalysis
+import com.visionai.smartcamera.domain.model.SceneConditionMetrics
 import com.visionai.smartcamera.domain.model.SceneEnvironment
 import com.visionai.smartcamera.domain.model.TrackedObject
 import com.visionai.smartcamera.domain.model.VehicleTelemetry
@@ -92,9 +94,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val voiceAssistant = HindiVoiceAssistant(appContext)
     private val cameraManager = CameraControllerManager(appContext, mediaStoreRepository)
 
-    private val tracker = ObjectTracker()
+    private val tracker = ObjectTracker(iouMatchThreshold = 0.25f, maxMissedFrames = 8)
     private val deduplicator = AnnouncementDeduplicator()
     private val dashcamEngine = DashcamKinematicsEngine()
+    private val cameraMotionEstimator = CameraMotionEstimator()
 
     private val memoryDb = VisionMemoryDatabase.getInstance(appContext)
     private val memoryImageStorage = MemoryImageStorage(appContext)
@@ -158,6 +161,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _dashcamHazards = MutableStateFlow<List<DashcamHazard>>(emptyList())
     val dashcamHazards: StateFlow<List<DashcamHazard>> = _dashcamHazards.asStateFlow()
+
+    private val _sceneConditions = MutableStateFlow(SceneConditionMetrics())
+    val sceneConditions: StateFlow<SceneConditionMetrics> = _sceneConditions.asStateFlow()
 
     private val _measuredFps = MutableStateFlow(0f)
     val measuredFps: StateFlow<Float> = _measuredFps.asStateFlow()
@@ -324,11 +330,19 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             timestampMs = timestampMs
         )
 
+        val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
+        _sceneConditions.value = motionMetrics
+
         val cal = calibrationConfig.value.copy(
             frameWidthPx = bitmap.width,
             frameHeightPx = bitmap.height
         )
-        val (telemetries, hazards) = dashcamEngine.analyze(tracks, cal, timestampMs)
+        val (telemetries, hazards) = dashcamEngine.analyze(
+            tracks = tracks,
+            calibration = cal,
+            timestampMs = timestampMs,
+            cameraShiftXNorm = motionMetrics.cameraShiftXNorm
+        )
         _vehicleTelemetries.value = telemetries
         _dashcamHazards.value = hazards
 
@@ -455,6 +469,36 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _vehicleTelemetries.value = emptyList()
         _dashcamHazards.value = emptyList()
         tracker.reset()
+        dashcamEngine.reset()
+        cameraMotionEstimator.reset()
+    }
+
+    private fun sampleSceneConditions(bitmap: Bitmap, timestampMs: Long): SceneConditionMetrics {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 24) {
+            return SceneConditionMetrics(timestampMs = timestampMs)
+        }
+        val gw = CameraMotionEstimator.DEFAULT_GRID_W
+        val gh = CameraMotionEstimator.DEFAULT_GRID_H
+        val luma = IntArray(gw * gh)
+        return runCatching {
+            val tiny = Bitmap.createScaledBitmap(bitmap, gw, gh, true)
+            try {
+                val px = IntArray(gw * gh)
+                tiny.getPixels(px, 0, gw, 0, 0, gw, gh)
+                for (i in px.indices) {
+                    val c = px[i]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    luma[i] = (r * 77 + g * 150 + b * 29) shr 8
+                }
+            } finally {
+                if (tiny !== bitmap && !tiny.isRecycled) tiny.recycle()
+            }
+            cameraMotionEstimator.analyzeLuminance(luma, gw, gh, timestampMs)
+        }.getOrElse {
+            SceneConditionMetrics(timestampMs = timestampMs)
+        }
     }
 
     fun switchCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
