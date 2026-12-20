@@ -27,11 +27,11 @@ import java.io.File
 class NothingPhoneUpgradeTest {
 
     @Test
-    fun appSettings_defaultsMatchBalancedAnd50PercentConfidence() {
+    fun appSettings_defaultsMatchBalancedAnd65PercentConfidence() {
         val defaults = AppSettings()
         assertEquals(PerformancePreset.BALANCED, defaults.performancePreset)
         assertEquals(5, defaults.inferenceFps)
-        assertEquals(0.50f, defaults.confidenceThreshold, 0.001f)
+        assertEquals(0.65f, defaults.confidenceThreshold, 0.001f)
         assertTrue(defaults.thermalAutoThrottle)
         assertTrue(defaults.laneGuidesEnabled)
     }
@@ -141,8 +141,12 @@ class NothingPhoneUpgradeTest {
         // Within cooldown: must be suppressed
         assertNull(queue.buildNextRoadAlert(listOf(truck), listOf(truckTel), cooldowns, nowMs = 3000L))
 
-        // After 6s cooldown: allowed again
-        val second = queue.buildNextRoadAlert(listOf(truck), listOf(truckTel), cooldowns, nowMs = 8000L)
+        // Same trackId still visible at same distance after 7s: must NOT spam repeatedly
+        assertNull(queue.buildNextRoadAlert(listOf(truck), listOf(truckTel), cooldowns, nowMs = 8000L))
+
+        // After 25s AND >= 5m closer approach: allowed to re-alert urgently
+        val closerTel = truckTel.copy(estimatedDistanceMeters = 8f)
+        val second = queue.buildNextRoadAlert(listOf(truck), listOf(closerTel), cooldowns, nowMs = 27000L)
         assertNotNull(second)
 
         // Stationary traffic sign must NOT speak speed

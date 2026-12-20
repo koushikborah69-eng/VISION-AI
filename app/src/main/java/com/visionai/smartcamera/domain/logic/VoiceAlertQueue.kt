@@ -38,35 +38,84 @@ data class PerClassCooldowns(
  * warnings interrupt normal OCR or ambient scene announcements without spamming.
  */
 class VoiceAlertQueue {
+    private data class AnnouncedTrackRecord(
+        val trackId: Int,
+        val lastSpokenMs: Long,
+        val lastDistanceMeters: Float?
+    )
+
     private val lastSpokenByClass = mutableMapOf<String, Long>()
+    private val announcedTracksById = mutableMapOf<Int, AnnouncedTrackRecord>()
     private var lastGlobalUrgentMs: Long = 0L
+
+    /**
+     * Synchronizes tracked announcements with the current visible frame IDs so
+     * disappeared objects are pruned and cannot trigger stale repeat alerts.
+     */
+    @Synchronized
+    fun syncVisibleTracks(visibleTrackIds: Set<Int>) {
+        announcedTracksById.entries.removeIf { (trackId, _) -> trackId !in visibleTrackIds }
+    }
 
     @Synchronized
     fun buildNextRoadAlert(
         tracks: List<TrackedObject>,
         telemetries: List<VehicleTelemetry>,
         cooldowns: PerClassCooldowns,
-        nowMs: Long
+        nowMs: Long,
+        minVerifiedConfidence: Float = DetectionVerifier.DEFAULT_BASE_CONFIDENCE,
+        minConsecutiveHits: Int = DetectionVerifier.MIN_VERIFIED_FRAMES,
+        isLowLight: Boolean = false
     ): VoiceAlertItem? {
+        val visibleIds = tracks.filter { !it.isCoasted }.mapTo(mutableSetOf()) { it.trackId }
+        syncVisibleTracks(visibleIds)
+
         val telemetryById = telemetries.associateBy { it.trackId }
         val candidates = mutableListOf<Pair<Int, VoiceAlertItem>>()
 
         for (track in tracks) {
-            if (track.isCoasted) continue
+            if (!DetectionVerifier.isTrackVerified(
+                    track = track,
+                    baseThreshold = minVerifiedConfidence,
+                    isLowLight = isLowLight,
+                    minConsecutiveHits = minConsecutiveHits
+                )
+            ) {
+                continue
+            }
+
             val cat = track.category
-            val key = "${cat.name}:${directionKey(track.boundingBox.centerX)}"
+            val tel = telemetryById[track.trackId]
+            val distM = tel?.estimatedDistanceMeters
+            val speedKmh = tel?.estimatedSpeedKmh
+
+            // Never repeat the exact same tracked object continuously while visible.
+            // Allow an urgent re-alert only after >= 25s AND if it moved >= 5m closer.
+            val previousTrackRecord = announcedTracksById[track.trackId]
+            if (previousTrackRecord != null) {
+                val elapsedSinceTrack = nowMs - previousTrackRecord.lastSpokenMs
+                val movedSignificantlyCloser = previousTrackRecord.lastDistanceMeters != null &&
+                    distM != null &&
+                    (previousTrackRecord.lastDistanceMeters - distM) >= APPROACH_REALERT_METERS
+                if (elapsedSinceTrack < SAME_TRACK_REALERT_MS || !movedSignificantlyCloser) {
+                    continue
+                }
+            }
+
+            val key = "${cat.name}:${track.label.lowercase()}:${directionKey(track.boundingBox.centerX)}"
             val lastMs = lastSpokenByClass[key]
             val cooldownMs = cooldowns.cooldownMsFor(cat)
             if (lastMs != null && (nowMs - lastMs) < cooldownMs) continue
 
-            val tel = telemetryById[track.trackId]
-            val distM = tel?.estimatedDistanceMeters
-            val speedKmh = tel?.estimatedSpeedKmh
             val isNear = distM != null && distM <= 18f
             val isUrgent = (cat.isVehicle || cat == ObjectCategory.HUMAN) &&
                 (isNear || (track.boundingBox.centerX in 0.30f..0.70f && track.boundingBox.height > 0.25f))
 
-            if (!isUrgent && !cat.isVehicle && cat != ObjectCategory.HUMAN && cat != ObjectCategory.TRAFFIC_SIGN) {
+            val isAlertableCategory = cat.isVehicle ||
+                cat == ObjectCategory.HUMAN ||
+                cat == ObjectCategory.TRAFFIC_SIGN ||
+                cat == ObjectCategory.ANIMAL
+            if (!isUrgent && !isAlertableCategory) {
                 continue
             }
 
@@ -85,6 +134,16 @@ class VoiceAlertQueue {
         val best = candidates.maxByOrNull { it.first }?.second ?: return null
         if (best.priority == AlertPriority.URGENT_ROAD && lastGlobalUrgentMs > 0L && (nowMs - lastGlobalUrgentMs) < 2500L) {
             return null
+        }
+
+        val bestTrackId = best.id.substringBefore('_').toIntOrNull()
+        val bestDist = bestTrackId?.let { telemetryById[it]?.estimatedDistanceMeters }
+        if (bestTrackId != null) {
+            announcedTracksById[bestTrackId] = AnnouncedTrackRecord(
+                trackId = bestTrackId,
+                lastSpokenMs = nowMs,
+                lastDistanceMeters = bestDist
+            )
         }
         lastSpokenByClass[best.categoryKey] = nowMs
         if (best.priority == AlertPriority.URGENT_ROAD) {
@@ -106,9 +165,12 @@ class VoiceAlertQueue {
             track.boundingBox.centerX > 0.66f -> "दाईं तरफ"
             else -> "आगे"
         }
-        val noun = hindiNoun(track.category, track.label)
+        val noun = DetectionVerifier.hindiNounForLabel(track.category, track.label)
+        if (distanceMeters == null && speedKmh == null && track.boundingBox.centerX in 0.34f..0.66f) {
+            return "सामने एक $noun दिखाई दे रहा है।"
+        }
         val distPart = distanceMeters?.let { " ${it.roundToInt()} मीटर पर" }.orEmpty()
-        val spdPart = if (speedKmh != null && speedKmh >= 2f && track.category != ObjectCategory.TRAFFIC_SIGN) {
+        val spdPart = if (speedKmh != null && speedKmh >= 2f && track.category.isVehicle) {
             ", गति ${speedKmh.roundToInt()} किलोमीटर प्रति घंटा"
         } else {
             ""
@@ -122,27 +184,15 @@ class VoiceAlertQueue {
         else -> "C"
     }
 
-    private fun hindiNoun(category: ObjectCategory, label: String): String = when (category) {
-        ObjectCategory.TRUCK -> "ट्रक"
-        ObjectCategory.BUS -> "बस"
-        ObjectCategory.CAR -> "कार"
-        ObjectCategory.BIKE -> if (label.equals("bicycle", true)) "साइकिल" else "बाइक"
-        ObjectCategory.HUMAN -> "व्यक्ति"
-        ObjectCategory.TRAFFIC_SIGN -> when (label.lowercase()) {
-            "traffic light" -> "ट्रैफिक लाइट"
-            "stop sign" -> "स्टॉप साइन"
-            "fire hydrant" -> "हाइड्रेंट"
-            else -> "ट्रैफिक साइन"
-        }
-        ObjectCategory.ANIMAL -> "जानवर"
-        ObjectCategory.BIRD -> "पक्षी"
-        ObjectCategory.TRANSPORT -> "वाहन"
-        else -> "वस्तु"
-    }
-
     @Synchronized
     fun reset() {
         lastSpokenByClass.clear()
+        announcedTracksById.clear()
         lastGlobalUrgentMs = 0L
+    }
+
+    companion object {
+        const val SAME_TRACK_REALERT_MS = 25_000L
+        const val APPROACH_REALERT_METERS = 5.0f
     }
 }

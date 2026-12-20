@@ -141,7 +141,7 @@ fun HolographicScannerOverlay(
     showScanningAnimation: Boolean = true,
     isModelReady: Boolean = true,
     selectedTrackId: Int? = null,
-    minCertaintyForLabel: Float = 0.42f,
+    minCertaintyForLabel: Float = 0.65f,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
@@ -662,8 +662,14 @@ fun LiveDetectionPanel(
                                 )
                                 Column {
                                     val coastTag = if (track.isCoasted) " • TRK" else ""
+                                    val displayLabel = DetectionLabelHelper.displayName(
+                                        rawLabel = track.label,
+                                        category = track.category,
+                                        confidence = track.confidence,
+                                        minCertainty = confidenceThreshold
+                                    )
                                     Text(
-                                        text = "#${track.trackId} ${track.label.uppercase()} $pct%$distLabel$coastTag",
+                                        text = "#${track.trackId} $displayLabel $pct%$distLabel$coastTag",
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold

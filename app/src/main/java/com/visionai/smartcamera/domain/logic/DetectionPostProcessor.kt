@@ -90,7 +90,8 @@ object DetectionPostProcessor {
     fun nonMaxSuppression(
         detections: List<DetectedObject>,
         iouThreshold: Float = 0.45f,
-        maxDetections: Int = 20
+        maxDetections: Int = 20,
+        suppressCrossClassConflicts: Boolean = true
     ): List<DetectedObject> {
         if (detections.isEmpty()) return emptyList()
         val sorted = detections.sortedByDescending { it.confidence }
@@ -106,9 +107,15 @@ object DetectionPostProcessor {
             for (j in i + 1 until sorted.size) {
                 if (suppressed[j]) continue
                 val candidate = sorted[j]
-                if (current.label == candidate.label &&
-                    current.boundingBox.iou(candidate.boundingBox) > iouThreshold
-                ) {
+                val overlap = current.boundingBox.iou(candidate.boundingBox)
+                val sameLabelDup = current.label == candidate.label && overlap > iouThreshold
+                val crossClassConflict = if (suppressCrossClassConflicts && !sameLabelDup) {
+                    val conflictThr = DetectionVerifier.conflictIouThreshold(current, candidate)
+                    conflictThr != null && overlap > conflictThr
+                } else {
+                    false
+                }
+                if (sameLabelDup || crossClassConflict) {
                     suppressed[j] = true
                 }
             }

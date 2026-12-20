@@ -128,25 +128,43 @@ data class VehicleTelemetry(
     }
 }
 
+data class DetectionDiagnosticEntry(
+    val rawPrediction: String,
+    val category: ObjectCategory,
+    val confidence: Float,
+    val boundingBox: NormalizedBox,
+    val frameTimestampMs: Long,
+    val trackingId: Int?,
+    val finalClassification: String,
+    val isVerified: Boolean,
+    val rejectionReason: String? = null
+)
+
 object DetectionLabelHelper {
     const val UNKNOWN_LABEL = "UNKNOWN OBJECT"
+    const val POSSIBLE_LABEL = "POSSIBLE OBJECT"
 
     /**
      * Returns "UNKNOWN OBJECT" when identification confidence is too low or the raw label
-     * is unrecognized/blank, preventing overconfident false identifications on the HUD.
+     * is unrecognized/blank, and "POSSIBLE OBJECT" for borderline predictions, preventing
+     * overconfident false identifications on the HUD.
      */
     fun displayName(
         rawLabel: String,
         category: ObjectCategory,
         confidence: Float,
-        minCertainty: Float = 0.42f
+        minCertainty: Float = 0.65f
     ): String {
         val cleaned = rawLabel.trim()
         if (cleaned.isEmpty() || cleaned.equals("unknown", true) || cleaned == "???") {
             return UNKNOWN_LABEL
         }
-        if (confidence < minCertainty || (category == ObjectCategory.OTHER && confidence < 0.52f)) {
+        val possibleFloor = (minCertainty - 0.14f).coerceAtLeast(0.45f)
+        if (confidence < possibleFloor || (category == ObjectCategory.OTHER && confidence < 0.65f)) {
             return UNKNOWN_LABEL
+        }
+        if (confidence < minCertainty) {
+            return POSSIBLE_LABEL
         }
         return if (category == ObjectCategory.TRAFFIC_SIGN) {
             when (cleaned.lowercase()) {
@@ -272,7 +290,7 @@ data class InstalledModelInfo(
 
 data class AppSettings(
     val inferenceFps: Int = 5,
-    val confidenceThreshold: Float = 0.50f,
+    val confidenceThreshold: Float = 0.65f,
     val maxDetections: Int = 20,
     val useGpuAcceleration: Boolean = true,
     val autoSaveDashcamAlerts: Boolean = false,

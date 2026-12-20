@@ -319,7 +319,7 @@ fun MainCameraScreen(
             showScanningAnimation = appSettings.scanningAnimationEnabled,
             isModelReady = modelStatus is ModelStatus.Ready,
             selectedTrackId = selectedTrackId,
-            minCertaintyForLabel = (appSettings.confidenceThreshold - 0.08f).coerceIn(0.32f, 0.50f)
+            minCertaintyForLabel = appSettings.confidenceThreshold
         )
 
         // 1. TOP PANEL: Time • GPS • Compass • Camera • AI • Mode Switch • Settings

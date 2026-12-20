@@ -35,6 +35,7 @@ import com.visionai.smartcamera.domain.logic.AlertPriority
 import com.visionai.smartcamera.domain.logic.AnnouncementDeduplicator
 import com.visionai.smartcamera.domain.logic.CameraMotionEstimator
 import com.visionai.smartcamera.domain.logic.DashcamKinematicsEngine
+import com.visionai.smartcamera.domain.logic.DetectionVerifier
 import com.visionai.smartcamera.domain.logic.HorizonState
 import com.visionai.smartcamera.domain.logic.LongRangeRoiMerger
 import com.visionai.smartcamera.domain.logic.MemoryEventRecorder
@@ -50,6 +51,7 @@ import com.visionai.smartcamera.domain.model.AppSettings
 import com.visionai.smartcamera.domain.model.CameraCalibrationConfig
 import com.visionai.smartcamera.domain.model.CapturedMediaItem
 import com.visionai.smartcamera.domain.model.DashcamHazard
+import com.visionai.smartcamera.domain.model.DetectionDiagnosticEntry
 import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.InstalledModelInfo
 import com.visionai.smartcamera.domain.model.ModelStatus
@@ -248,6 +250,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val _topRawLabel = MutableStateFlow("")
     val topRawLabel: StateFlow<String> = _topRawLabel.asStateFlow()
 
+    private val _detectionDiagnostics = MutableStateFlow<List<DetectionDiagnosticEntry>>(emptyList())
+    val detectionDiagnostics: StateFlow<List<DetectionDiagnosticEntry>> = _detectionDiagnostics.asStateFlow()
+
     private val _ocrResult = MutableStateFlow<OcrScanResult?>(null)
     val ocrResult: StateFlow<OcrScanResult?> = _ocrResult.asStateFlow()
 
@@ -422,11 +427,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val settings = appSettings.value
-        val earlyMargin = 0.04f + (settings.detectionSensitivity.coerceIn(0.1f, 1.0f) * 0.14f)
+        val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
+        val rawFloor = (settings.confidenceThreshold - DetectionVerifier.POSSIBLE_FLOOR_MARGIN)
+            .coerceAtLeast(0.45f)
+        val earlyFloor = (settings.confidenceThreshold - 0.08f).coerceAtLeast(0.50f)
         val fullResult = objectDetector.detect(
             bitmap = bitmap,
-            confidenceThreshold = settings.confidenceThreshold,
-            earlyVehicleThreshold = (settings.confidenceThreshold - earlyMargin).coerceAtLeast(0.25f),
+            confidenceThreshold = rawFloor,
+            earlyVehicleThreshold = earlyFloor,
             maxDetections = settings.maxDetections,
             timestampMs = timestampMs
         )
@@ -443,9 +451,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             val cropBitmap = runCatching { Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH) }.getOrNull()
             if (cropBitmap != null) {
                 try {
+                    val roiThr = (settings.confidenceThreshold - 0.04f).coerceAtLeast(0.55f)
                     val roiRes = objectDetector.detect(
                         bitmap = cropBitmap,
-                        confidenceThreshold = (settings.confidenceThreshold - 0.08f).coerceAtLeast(0.28f),
+                        confidenceThreshold = roiThr,
+                        earlyVehicleThreshold = roiThr,
                         maxDetections = settings.maxDetections,
                         timestampMs = timestampMs
                     )
@@ -475,16 +485,23 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val verification = DetectionVerifier.verifyFrameDetections(
+            rawDetections = combinedDetections,
+            baseThreshold = settings.confidenceThreshold,
+            isLowLight = motionMetrics.isLowLight,
+            maxDetections = settings.maxDetections
+        )
+
         val tracks = if (settings.objectTrackingEnabled) {
             wasTrackingEnabled = true
-            tracker.update(combinedDetections, timestampMs)
+            tracker.update(verification.acceptedDetections, timestampMs)
         } else {
             if (wasTrackingEnabled) {
                 wasTrackingEnabled = false
                 tracker.reset()
                 dashcamEngine.reset()
             }
-            combinedDetections.mapIndexed { idx, d ->
+            verification.acceptedDetections.mapIndexed { idx, d ->
                 TrackedObject(
                     trackId = idx + 1,
                     label = d.label,
@@ -497,7 +514,25 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
+
+        val diagnosticsWithIds = DetectionVerifier.attachTrackingIds(verification.diagnostics, tracks)
+        _detectionDiagnostics.value = diagnosticsWithIds
+        if (diagnosticsWithIds.isNotEmpty()) {
+            val rejectedCount = diagnosticsWithIds.count { it.rejectionReason != null }
+            val verifiedCount = diagnosticsWithIds.count { it.isVerified }
+            Log.d(
+                TAG,
+                "Verify ts=$timestampMs lowLight=${motionMetrics.isLowLight}: " +
+                    "raw=${combinedDetections.size} accepted=${verification.acceptedDetections.size} " +
+                    "verified=$verifiedCount rejected=$rejectedCount"
+            )
+        }
+
+        val verifiedTracks = DetectionVerifier.filterVerifiedTracks(
+            tracks = tracks,
+            baseThreshold = settings.confidenceThreshold,
+            isLowLight = motionMetrics.isLowLight
+        )
         val rawCal = calibrationConfig.value
         sensorMonitor.latestOpticalShiftYNorm = motionMetrics.cameraShiftYNorm
         sensorMonitor.isCalibrated = rawCal.isCalibrated
@@ -533,7 +568,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _vehicleTelemetries.value = telemetries
         _dashcamHazards.value = hazards
         _sceneAnalysis.value = SceneUnderstandingEngine.analyze(
-            tracks = tracks,
+            tracks = verifiedTracks,
             isModelActive = true,
             timestampMs = timestampMs
         )
@@ -541,7 +576,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val vSettings = voiceSettings.value
         if (vSettings.ttsEnabled && vSettings.autoAnnounceScene) {
             val roadAlert = voiceAlertQueue.buildNextRoadAlert(
-                tracks = tracks,
+                tracks = verifiedTracks,
                 telemetries = telemetries,
                 cooldowns = PerClassCooldowns(
                     vehicleCooldownSec = vSettings.vehicleCooldownSec,
@@ -549,7 +584,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     signCooldownSec = vSettings.signCooldownSec,
                     generalCooldownSec = vSettings.announcementCooldownSec
                 ),
-                nowMs = timestampMs
+                nowMs = timestampMs,
+                minVerifiedConfidence = settings.confidenceThreshold,
+                isLowLight = motionMetrics.isLowLight
             )
             if (roadAlert != null) {
                 val effectivePriority = if (vSettings.urgentRoadInterruptsOcr) {
@@ -565,9 +602,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 )
             } else {
                 val freshTracks = deduplicator.filterForAnnouncement(
-                    tracks = tracks,
+                    tracks = verifiedTracks,
                     nowMs = timestampMs,
-                    cooldownMs = vSettings.announcementCooldownSec * 1000L
+                    cooldownMs = vSettings.announcementCooldownSec * 1000L,
+                    minVerifiedConfidence = settings.confidenceThreshold,
+                    isLowLight = motionMetrics.isLowLight
                 )
                 if (freshTracks.isNotEmpty()) {
                     val sentence = VoiceCommandParser.buildHindiSceneAnnouncement(freshTracks, isModelActive = true)
@@ -581,9 +620,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        if (memorySettings.value.saveMemoryEnabled && tracks.isNotEmpty()) {
+        if (memorySettings.value.saveMemoryEnabled && verifiedTracks.isNotEmpty()) {
             val pendingEvents = memoryEventRecorder.evaluate(
-                tracks = tracks,
+                tracks = verifiedTracks,
                 timestampMs = timestampMs,
                 confidenceThreshold = settings.confidenceThreshold
             )
@@ -756,6 +795,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _trackedObjects.value = emptyList()
         _vehicleTelemetries.value = emptyList()
         _dashcamHazards.value = emptyList()
+        _detectionDiagnostics.value = emptyList()
+        voiceAlertQueue.syncVisibleTracks(emptySet())
         tracker.reset()
         dashcamEngine.reset()
         cameraMotionEstimator.reset()
@@ -987,7 +1028,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     fun announceSceneInHindi() {
         val isReady = _modelStatus.value is ModelStatus.Ready
-        val message = VoiceCommandParser.buildHindiSceneAnnouncement(_trackedObjects.value, isReady)
+        val verified = DetectionVerifier.filterVerifiedTracks(
+            tracks = _trackedObjects.value,
+            baseThreshold = appSettings.value.confidenceThreshold,
+            isLowLight = _sceneConditions.value.isLowLight
+        )
+        val message = VoiceCommandParser.buildHindiSceneAnnouncement(verified, isReady)
         voiceAssistant.speakAlert(
             text = message,
             priority = AlertPriority.NORMAL_SCENE,
@@ -1081,7 +1127,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             }
             VoiceCommand.DescribeFrontScene -> announceSceneInHindi()
             VoiceCommand.CountVehicles -> {
-                val reply = VoiceCommandParser.buildHindiVehicleCountResponse(_trackedObjects.value, isReady)
+                val verified = DetectionVerifier.filterVerifiedTracks(
+                    tracks = _trackedObjects.value,
+                    baseThreshold = appSettings.value.confidenceThreshold,
+                    isLowLight = _sceneConditions.value.isLowLight
+                )
+                val reply = VoiceCommandParser.buildHindiVehicleCountResponse(verified, isReady)
                 voiceAssistant.speak(reply, vs.speechRate, true)
                 _statusToast.value = reply
             }

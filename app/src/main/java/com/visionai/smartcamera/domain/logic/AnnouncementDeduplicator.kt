@@ -14,28 +14,39 @@ class AnnouncementDeduplicator {
         tracks: List<TrackedObject>,
         nowMs: Long,
         cooldownMs: Long,
-        minConsecutiveHits: Int = 2
+        minConsecutiveHits: Int = DetectionVerifier.MIN_VERIFIED_FRAMES,
+        minVerifiedConfidence: Float = DetectionVerifier.DEFAULT_BASE_CONFIDENCE,
+        isLowLight: Boolean = false
     ): List<TrackedObject> {
+        // Synchronize active tracks: if a track vanished, drop its record so returning objects can be announced anew
+        val visibleIds = tracks.filter { !it.isCoasted }.mapTo(mutableSetOf()) { it.trackId }
+        lastTrackAnnouncedAtMs.entries.removeIf { (id, _) -> id !in visibleIds }
+
         if (tracks.isEmpty()) return emptyList()
         if (nowMs - lastGlobalAnnouncementAtMs < cooldownMs) return emptyList()
 
-        val stableTracks = tracks.filter { it.consecutiveHits >= minConsecutiveHits }
+        val stableTracks = DetectionVerifier.filterVerifiedTracks(
+            tracks = tracks,
+            baseThreshold = minVerifiedConfidence,
+            isLowLight = isLowLight,
+            minConsecutiveHits = minConsecutiveHits
+        )
         if (stableTracks.isEmpty()) return emptyList()
 
         val signature = stableTracks
-            .groupingBy { it.category }
+            .groupingBy { "${it.category.name}:${it.label.lowercase()}" }
             .eachCount()
             .entries
-            .sortedBy { it.key.name }
-            .joinToString("|") { "${it.key.name}:${it.value}" }
+            .sortedBy { it.key }
+            .joinToString("|") { "${it.key}:${it.value}" }
 
         val perCategoryCooldownMs = maxOf(cooldownMs, 10_000L)
         val newTracks = stableTracks.filter { track ->
-            val lastTrackTime = lastTrackAnnouncedAtMs[track.trackId] ?: 0L
-            val lastCatTime = lastCategorySignatureAtMs[track.category.name] ?: 0L
-            val trackIsFresh = lastTrackTime == 0L || (nowMs - lastTrackTime >= perCategoryCooldownMs * 2)
+            val alreadyAnnouncedWhileVisible = lastTrackAnnouncedAtMs.containsKey(track.trackId)
+            val catKey = "${track.category.name}:${track.label.lowercase()}"
+            val lastCatTime = lastCategorySignatureAtMs[catKey] ?: 0L
             val categoryReady = nowMs - lastCatTime >= perCategoryCooldownMs
-            trackIsFresh && (categoryReady || signature != lastSceneSignature)
+            !alreadyAnnouncedWhileVisible && (categoryReady || signature != lastSceneSignature)
         }
 
         if (newTracks.isEmpty()) return emptyList()
@@ -44,7 +55,7 @@ class AnnouncementDeduplicator {
         lastSceneSignature = signature
         for (track in newTracks) {
             lastTrackAnnouncedAtMs[track.trackId] = nowMs
-            lastCategorySignatureAtMs[track.category.name] = nowMs
+            lastCategorySignatureAtMs["${track.category.name}:${track.label.lowercase()}"] = nowMs
         }
         pruneExpired(nowMs, perCategoryCooldownMs * 4)
         return newTracks

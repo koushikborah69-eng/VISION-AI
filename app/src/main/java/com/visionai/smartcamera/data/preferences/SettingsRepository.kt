@@ -88,7 +88,7 @@ class SettingsRepository(private val context: Context) {
             ?: PerformancePreset.BALANCED
         return AppSettings(
             inferenceFps = prefs[Keys.INFERENCE_FPS] ?: 5,
-            confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.50f,
+            confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.65f,
             maxDetections = prefs[Keys.MAX_DETECTIONS] ?: 20,
             useGpuAcceleration = prefs[Keys.USE_GPU] ?: true,
             autoSaveDashcamAlerts = prefs[Keys.AUTO_SAVE_DASHCAM] ?: false,
@@ -183,7 +183,7 @@ class SettingsRepository(private val context: Context) {
             val current = readAppSettings(prefs)
             val next = transform(current)
             prefs[Keys.INFERENCE_FPS] = next.inferenceFps.coerceIn(1, 15)
-            prefs[Keys.CONFIDENCE_THRESHOLD] = next.confidenceThreshold.coerceIn(0.2f, 0.9f)
+            prefs[Keys.CONFIDENCE_THRESHOLD] = next.confidenceThreshold.coerceIn(0.35f, 0.95f)
             prefs[Keys.MAX_DETECTIONS] = next.maxDetections.coerceIn(1, 25)
             prefs[Keys.USE_GPU] = next.useGpuAcceleration
             prefs[Keys.AUTO_SAVE_DASHCAM] = next.autoSaveDashcamAlerts

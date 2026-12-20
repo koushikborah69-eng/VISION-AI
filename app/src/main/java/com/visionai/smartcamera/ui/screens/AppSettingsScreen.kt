@@ -139,9 +139,9 @@ fun AppSettingsScreen(
                             color = TextPrimary
                         )
                         Slider(
-                            value = settings.confidenceThreshold,
+                            value = settings.confidenceThreshold.coerceIn(0.35f, 0.95f),
                             onValueChange = { th -> viewModel.updateAppSettings { it.copy(confidenceThreshold = th) } },
-                            valueRange = 0.25f..0.90f,
+                            valueRange = 0.35f..0.95f,
                             colors = SliderDefaults.colors(thumbColor = HologramCyan, activeTrackColor = HologramCyan)
                         )
 

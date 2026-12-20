@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
 
 private const val TAG = "LiteRtObjectDetector"
 private const val DEFAULT_MAX_DETECTIONS = 25
-private const val EARLY_VEHICLE_MIN_CONF = 0.28f
+private const val EARLY_VEHICLE_MIN_CONF = 0.50f
 
 /**
  * On-device object detector using org.tensorflow.lite.Interpreter bundled inside
@@ -316,12 +316,9 @@ class LiteRtObjectDetector {
             }
             val topLabel = if (topIdx >= 0) CocoLabels.resolveLabel(topIdx, activeLabels) else ""
 
-            val earlyVehicleThr = earlyVehicleThreshold?.coerceIn(0.20f, confidenceThreshold)
-                ?: if (confidenceThreshold <= 0.60f) {
-                    minOf(confidenceThreshold, EARLY_VEHICLE_MIN_CONF)
-                } else {
-                confidenceThreshold
-            }
+            val earlyVehicleThr = earlyVehicleThreshold?.coerceIn(0.45f, confidenceThreshold)
+                ?: maxOf(EARLY_VEHICLE_MIN_CONF, (confidenceThreshold - 0.10f).coerceAtLeast(EARLY_VEHICLE_MIN_CONF))
+                    .coerceAtMost(confidenceThreshold)
             val detections = DetectionPostProcessor.parseSsdOutputs(
                 boxesFlat = boxes,
                 classesFlat = classes,

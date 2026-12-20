@@ -69,20 +69,28 @@ object VoiceCommandParser {
         if (!isModelActive) {
             return "अभी कोई एआई ऑब्जेक्ट डिटेक्शन मॉडल लोड नहीं है। मॉडल मैनेजमेंट में मॉडल चुनें।"
         }
-        if (tracks.isEmpty()) {
+        val activeTracks = tracks.filter { !it.isCoasted }
+        if (activeTracks.isEmpty()) {
             return "अभी कैमरे के सामने कोई स्पष्ट वस्तु दिखाई नहीं दे रही है।"
         }
 
-        val counts = tracks.groupingBy { it.category }.eachCount()
-        if (counts.size == 1 && counts[ObjectCategory.HUMAN] == 1) {
-            return "सामने एक व्यक्ति दिखाई दे रहा है।"
+        if (activeTracks.size == 1) {
+            val single = activeTracks.first()
+            val noun = DetectionVerifier.hindiNounForLabel(single.category, single.label)
+            return "सामने एक $noun दिखाई दे रहा है।"
         }
 
+        val counts = activeTracks.groupingBy { it.category to it.label.lowercase() }.eachCount()
         val parts = counts.entries
             .sortedByDescending { it.value }
             .take(4)
-            .map { (category, count) ->
-                val word = if (count == 1) category.hindiSingular else category.hindiPlural
+            .map { (key, count) ->
+                val (category, rawLabel) = key
+                val word = if (count == 1) {
+                    DetectionVerifier.hindiNounForLabel(category, rawLabel)
+                } else {
+                    category.hindiPlural
+                }
                 "${hindiCountWord(count)} $word"
             }
 

@@ -31,7 +31,8 @@ class VoiceCommandParserTest {
             TrackedObject(3, "bicycle", ObjectCategory.BIKE, 0.82f, NormalizedBox(0.7f, 0.2f, 0.9f, 0.6f), 1L, 1L, 2)
         )
         val activeMsg = VoiceCommandParser.buildHindiSceneAnnouncement(tracks, isModelActive = true)
-        assertTrue(activeMsg.contains("दो बाइक"))
-        assertTrue(activeMsg.contains("एक कार"))
+        assertTrue("Expected 'एक बाइक' in: $activeMsg", activeMsg.contains("एक बाइक"))
+        assertTrue("Expected 'एक साइकिल' in: $activeMsg", activeMsg.contains("एक साइकिल"))
+        assertTrue("Expected 'एक कार' in: $activeMsg", activeMsg.contains("एक कार"))
     }
 }
