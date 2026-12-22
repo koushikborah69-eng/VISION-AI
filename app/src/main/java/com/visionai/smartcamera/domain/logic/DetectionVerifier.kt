@@ -161,9 +161,11 @@ object DetectionVerifier {
         }
         val w = box.width
         val h = box.height
-        if (w < 0.012f || h < 0.012f) return "box_too_small"
+        val minSide = if (category.isVehicle) 0.008f else 0.012f
+        val minArea = if (category.isVehicle) 0.00012f else 0.00025f
+        if (w < minSide || h < minSide) return "box_too_small"
         val area = box.area
-        if (area < 0.00025f) return "area_too_small"
+        if (area < minArea) return "area_too_small"
         val aspect = h / w // >1 tall, <1 wide
 
         // Extreme degenerate slivers are almost always background edge artifacts

@@ -498,10 +498,11 @@ fun Mark85RightPanel(
     }
 
     val telemetryById = remember(telemetries) { telemetries.associateBy { it.trackId } }
-    val activeTrack = remember(tracks, selectedTrackId) {
-        tracks.firstOrNull { it.trackId == selectedTrackId }
-            ?: tracks.minByOrNull { telemetryById[it.trackId]?.estimatedDistanceMeters ?: Float.MAX_VALUE }
-            ?: tracks.maxByOrNull { it.confidence }
+    val vehicleTracks = remember(tracks) { tracks.filter { it.category.isVehicle } }
+    val activeTrack = remember(vehicleTracks, selectedTrackId) {
+        vehicleTracks.firstOrNull { it.trackId == selectedTrackId }
+            ?: vehicleTracks.minByOrNull { telemetryById[it.trackId]?.estimatedDistanceMeters ?: Float.MAX_VALUE }
+            ?: vehicleTracks.maxByOrNull { it.confidence }
     }
     val activeTel = activeTrack?.let { telemetryById[it.trackId] }
     val borderColor = if (activeTrack != null) Mark85BorderOrange else Mark85BorderCyan.copy(alpha = 0.55f)
@@ -532,9 +533,9 @@ fun Mark85RightPanel(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (tracks.isEmpty()) "TARGET" else "TGT (${tracks.size})",
+                    text = if (vehicleTracks.isEmpty()) "TARGET" else "TGT (${vehicleTracks.size})",
                     style = hudMonoStyle(9.5f),
-                    color = if (tracks.isEmpty()) Mark85Cyan else Mark85OrangeBright
+                    color = if (vehicleTracks.isEmpty()) Mark85Cyan else Mark85OrangeBright
                 )
             }
             Box(
@@ -546,20 +547,15 @@ fun Mark85RightPanel(
 
             if (activeTrack == null) {
                 Text(
-                    text = "NO TARGET",
+                    text = "SCANNING",
                     style = hudMonoStyle(9.5f),
                     color = TextSecondary,
                     maxLines = 1
                 )
                 TelemetryRow("DIST", "-- m", TextSecondary)
-                TelemetryRow("OBJ SPD", "-- km/h", TextSecondary)
+                TelemetryRow("VEH SPD", "-- km/h", TextSecondary)
                 TelemetryRow("TRK", "SCAN", Mark85Cyan)
             } else {
-                val displayName = DetectionLabelHelper.displayName(
-                    rawLabel = activeTrack.label,
-                    category = activeTrack.category,
-                    confidence = activeTrack.confidence
-                )
                 val confPct = "${(activeTrack.confidence * 100f).toInt()}%"
                 val distStr = activeTel?.estimatedDistanceMeters?.let {
                     if (it < 10f) "${String.format(Locale.US, "%.1f", it)} m" else "${it.toInt()} m"
@@ -585,7 +581,7 @@ fun Mark85RightPanel(
                 }
 
                 Text(
-                    text = "#${activeTrack.trackId} $displayName",
+                    text = "ID #${activeTrack.trackId}",
                     style = hudMonoStyle(9.5f),
                     color = Mark85OrangeBright,
                     maxLines = 1,
@@ -594,10 +590,9 @@ fun Mark85RightPanel(
                 )
                 TelemetryRow("CONF", confPct, NeonMint)
                 TelemetryRow("DIST", distStr, if (isCalibrated) Mark85Cyan else TextSecondary)
-                TelemetryRow("OBJ SPD", spdStr, if (activeTel?.isSpeedAvailable == true) Mark85OrangeBright else TextSecondary)
+                TelemetryRow("VEH SPD", spdStr, if (activeTel?.isSpeedAvailable == true) Mark85OrangeBright else TextSecondary)
                 TelemetryRow("TRK", trkStatus, if (trkStatus == "LOCKED") NeonMint else Mark85Cyan)
                 TelemetryRow("DIR", dirLabel, TextPrimary)
-                TelemetryRow("CAT", activeTrack.category.displayName.take(7).uppercase(), TextSecondary)
             }
         }
     }

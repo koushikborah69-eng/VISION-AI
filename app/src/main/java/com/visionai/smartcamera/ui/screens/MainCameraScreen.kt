@@ -527,10 +527,11 @@ fun MainCameraScreen(
                     isCalibrated = calibration.isCalibrated,
                     expanded = rightPanelExpanded,
                     onCycleTarget = {
-                        if (trackedObjects.isNotEmpty()) {
-                            val idx = trackedObjects.indexOfFirst { it.trackId == selectedTrackId }
-                            val nextIdx = (idx + 1) % trackedObjects.size
-                            selectedTrackId = trackedObjects[nextIdx].trackId
+                        val vehicleTracks = trackedObjects.filter { it.category.isVehicle }
+                        if (vehicleTracks.isNotEmpty()) {
+                            val idx = vehicleTracks.indexOfFirst { it.trackId == selectedTrackId }
+                            val nextIdx = (idx + 1) % vehicleTracks.size
+                            selectedTrackId = vehicleTracks[nextIdx].trackId
                         } else {
                             selectedTrackId = null
                         }
@@ -643,10 +644,9 @@ fun MainCameraScreen(
                                     )
                                 }
                                 Text(
-                                    text = topHazard?.description ?: if (trackedObjects.isEmpty()) {
-                                        "No object detected"
-                                    } else {
-                                        "Tracking ${telemetries.size} road • ${trackedObjects.size} total"
+                                    text = topHazard?.description ?: run {
+                                        val vehCount = trackedObjects.count { it.category.isVehicle }
+                                        if (vehCount == 0) "Scanning 50m road view" else "Tracking $vehCount vehicle${if (vehCount == 1) "" else "s"}"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = JetBrainsMonoFontFamily,

@@ -134,17 +134,17 @@ class SpeedDisplayBugFixTest {
         var lastTel: com.visionai.smartcamera.domain.model.VehicleTelemetry? = null
         for (step in 0..4) {
             val t = step * 200L
-            val stationaryPed = TrackedObject(
+            val stationaryCar = TrackedObject(
                 trackId = 9,
-                label = "Person",
-                category = ObjectCategory.HUMAN,
+                label = "Car",
+                category = ObjectCategory.CAR,
                 confidence = 0.72f,
-                boundingBox = NormalizedBox(0.48f, 0.45f, 0.53f, 0.68f),
+                boundingBox = NormalizedBox(0.42f, 0.45f, 0.56f, 0.58f),
                 firstSeenMs = 0L,
                 lastSeenMs = t,
                 consecutiveHits = step + 1
             )
-            lastTel = engine.analyze(listOf(stationaryPed), cal, timestampMs = t).first.single()
+            lastTel = engine.analyze(listOf(stationaryCar), cal, timestampMs = t).first.single()
         }
 
         assertNotNull(lastTel)
@@ -181,9 +181,9 @@ class SpeedDisplayBugFixTest {
         val cal = makeCalibration()
 
         // Frame 1: insufficient frames
-        val t1 = TrackedObject(12, "Person", ObjectCategory.HUMAN, 0.6f, NormalizedBox(0.4f, 0.4f, 0.46f, 0.6f), 0L, 0L, 1)
+        val t1 = TrackedObject(12, "Car", ObjectCategory.CAR, 0.6f, NormalizedBox(0.4f, 0.45f, 0.54f, 0.58f), 0L, 0L, 1)
         engine.analyze(listOf(t1), cal, timestampMs = 0L)
-        assertTrue(logs.any { it.contains("track=#12") && it.contains("cat=HUMAN") && it.contains("insufficient-frames") })
+        assertTrue(logs.any { it.contains("track=#12") && it.contains("cat=CAR") && it.contains("insufficient-frames") })
 
         // Frame 2 & 3 very close in time: insufficient dt
         logs.clear()

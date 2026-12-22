@@ -68,8 +68,12 @@ object DetectionPostProcessor {
                 bottom = maxOf(ymin, ymax)
             ).clamped()
 
-            // Allow smaller boxes for distant vehicles/pedestrians while discarding degenerate slivers
-            val minSide = if (isEarlyPriorityTarget) 0.008f else 0.012f
+            // Allow smaller boxes for distant vehicles (up to ~50m) while discarding degenerate slivers
+            val minSide = when {
+                category.isVehicle -> 0.006f
+                isEarlyPriorityTarget -> 0.008f
+                else -> 0.012f
+            }
             if (box.width < minSide || box.height < minSide) continue
 
             candidates += DetectedObject(

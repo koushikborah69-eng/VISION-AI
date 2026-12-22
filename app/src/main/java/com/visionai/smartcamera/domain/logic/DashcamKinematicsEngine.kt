@@ -91,7 +91,8 @@ class DashcamKinematicsEngine(
         val hazards = mutableListOf<DashcamHazard>()
 
         for (track in roadTracks) {
-            val isKinematicsTarget = track.category.isVehicle || track.category == ObjectCategory.HUMAN
+            // Only road vehicles receive speed estimation; pedestrians keep distance only for warnings/voice.
+            val isKinematicsTarget = track.category.isVehicle
             if (isKinematicsTarget) {
                 lastSeenTimestampByTrack[track.trackId] = timestampMs
             }
@@ -245,7 +246,7 @@ class DashcamKinematicsEngine(
                                 hazards += DashcamHazard(
                                     id = "ttc_${track.trackId}",
                                     title = "Rapid Closing Distance",
-                                    description = "${track.label} #${track.trackId} closing (~${"%.1f".format(latest.distanceMeters)}m, TTC ${"%.1f".format(ttc)}s)",
+                                    description = "Closing #${track.trackId} (~${"%.1f".format(latest.distanceMeters)}m, TTC ${"%.1f".format(ttc)}s)",
                                     severity = if (ttc < 1.6f) HazardSeverity.CRITICAL else HazardSeverity.WARNING,
                                     trackId = track.trackId,
                                     estimatedDistanceMeters = latest.distanceMeters
@@ -254,6 +255,15 @@ class DashcamKinematicsEngine(
                         }
                     }
                 }
+            } else if (track.category == ObjectCategory.HUMAN) {
+                // Pedestrians never display or report movement speed; distance remains available for safety warnings.
+                speedKmh = null
+                isSpeedAvailable = false
+                isStationary = false
+                motionDirection = MotionDirection.UNKNOWN
+                speedNote = "Pedestrian speed disabled"
+                reliability = SpeedReliability.UNAVAILABLE
+                unavailableReason = "pedestrian-speed-disabled"
             } else {
                 // Clamp stationary infrastructure (traffic signs, lights, hydrants) strictly to 0 km/h
                 speedKmh = 0f
@@ -278,8 +288,8 @@ class DashcamKinematicsEngine(
             if (track.category == ObjectCategory.HUMAN && inCenterLane && track.boundingBox.height > 0.28f) {
                 hazards += DashcamHazard(
                     id = "ped_${track.trackId}",
-                    title = "Pedestrian in Path",
-                    description = "Person detected near center lane (${(track.confidence * 100).toInt()}% conf)",
+                    title = "Collision Warning",
+                    description = "Obstacle ahead in center lane",
                     severity = HazardSeverity.CRITICAL,
                     trackId = track.trackId,
                     estimatedDistanceMeters = estimatedDistance
@@ -287,8 +297,8 @@ class DashcamKinematicsEngine(
             } else if (track.category.isVehicle && inCenterLane && track.boundingBox.width > 0.42f) {
                 hazards += DashcamHazard(
                     id = "close_veh_${track.trackId}",
-                    title = "Close Lead Vehicle",
-                    description = "${track.label} occupying large center frame width",
+                    title = "Close Lead Distance",
+                    description = "Close target in center lane",
                     severity = HazardSeverity.WARNING,
                     trackId = track.trackId,
                     estimatedDistanceMeters = estimatedDistance
@@ -302,7 +312,7 @@ class DashcamKinematicsEngine(
                 hazards += DashcamHazard(
                     id = "overspeed_${track.trackId}",
                     title = "Speed Limit Exceeded",
-                    description = "${track.label.uppercase()} #${track.trackId}: $measuredInt / $activeSpeedLimitKmh km/h",
+                    description = "$measuredInt / $activeSpeedLimitKmh km/h",
                     severity = HazardSeverity.CRITICAL,
                     trackId = track.trackId,
                     estimatedDistanceMeters = estimatedDistance
@@ -355,7 +365,7 @@ class DashcamKinematicsEngine(
         }
         val referenceWidthMeters = ObjectCategory.typicalWidthMeters(track.category) ?: return null to "no-ref"
         val pixelWidth = track.boundingBox.width * calibration.frameWidthPx
-        val widthDist = if (pixelWidth >= 4f) {
+        val widthDist = if (pixelWidth >= 3f) {
             ((referenceWidthMeters * effectiveFocalPx) / pixelWidth)
                 .takeIf { it.isFinite() && it in 0.5f..250f }
         } else {

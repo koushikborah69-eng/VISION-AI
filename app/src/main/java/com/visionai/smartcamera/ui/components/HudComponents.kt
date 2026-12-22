@@ -363,8 +363,11 @@ fun HolographicScannerOverlay(
             }
         )
 
-        // Pass 1: Draw all visible bounding boxes cleanly with thin crisp borders.
-        val visibleItems = sortedTracks.mapNotNull { track ->
+        // Pass 1: Filter strictly to road vehicles so ONLY vehicles show tracking boxes,
+        // thin glowing connector lines, and numerical speed pills (zero object names on screen,
+        // zero pedestrian speed indicators).
+        val vehicleTracks = sortedTracks.filter { it.category.isVehicle }
+        val visibleItems = vehicleTracks.mapNotNull { track ->
             val mapped = CoordinateMapper.mapFillCenterBox(
                 box = track.boundingBox,
                 frameWidth = frameWidth,
@@ -376,84 +379,7 @@ fun HolographicScannerOverlay(
             if (!mapped.isVisible) null else track to mapped
         }
 
-        // Pass 0: Draw individual colored tracking lines from camera bottom-center origin
-        // to each tracked object's anchor point so lines follow moving objects in real time
-        // and disappear immediately when a track is lost.
-        if (visibleItems.isNotEmpty()) {
-            val originInset = trackingOriginBottomInsetPx.coerceIn(0f, (h * 0.35f).coerceAtLeast(0f))
-            val originPoint = Offset(w * 0.5f, h - originInset)
-            val lineShadowPx = 4.2.dp.toPx()
-            val lineStrokePx = 2.4.dp.toPx()
-
-            for ((track, mapped) in visibleItems) {
-                val endpoints = TrackingLineHelper.computeEndpoints(
-                    trackId = track.trackId,
-                    category = track.category,
-                    rawLabel = track.label,
-                    mappedBox = mapped,
-                    viewWidth = w,
-                    viewHeight = h,
-                    bottomOriginInsetPx = originInset
-                ) ?: continue
-
-                val tel = telemetryById[track.trackId]
-                val isOverspeed = track.category.isVehicle && SpeedLimitSignDetector.isSpeedExceeded(
-                    measuredSpeedKmh = tel?.estimatedSpeedKmh,
-                    isSpeedAvailable = tel?.isSpeedAvailable == true,
-                    activeLimitKmh = activeSpeedLimitKmh
-                )
-                val lineColor = if (isOverspeed) AlertCrimson else trackingLineColor(track.category, track.label)
-                val lineAlpha = if (track.isCoasted) 0.45f else 0.92f
-                val start = Offset(endpoints.originX, endpoints.originY)
-                val end = Offset(endpoints.targetX, endpoints.targetY)
-
-                drawLine(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    start = start,
-                    end = end,
-                    strokeWidth = lineShadowPx,
-                    cap = StrokeCap.Round,
-                    pathEffect = if (track.isCoasted) dashEffect else null
-                )
-                drawLine(
-                    color = lineColor.copy(alpha = lineAlpha),
-                    start = start,
-                    end = end,
-                    strokeWidth = if (track.trackId == selectedTrackId) lineStrokePx * 1.25f else lineStrokePx,
-                    cap = StrokeCap.Round,
-                    pathEffect = if (track.isCoasted) dashEffect else null
-                )
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    radius = 5.5.dp.toPx(),
-                    center = end
-                )
-                drawCircle(
-                    color = lineColor.copy(alpha = lineAlpha),
-                    radius = 3.8.dp.toPx(),
-                    center = end
-                )
-            }
-
-            // Bottom-center tracking origin hub
-            drawCircle(
-                color = Mark85Glass.copy(alpha = 0.85f),
-                radius = 7.dp.toPx(),
-                center = originPoint
-            )
-            drawCircle(
-                color = Mark85Cyan.copy(alpha = 0.95f),
-                radius = 7.dp.toPx(),
-                center = originPoint,
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-            drawCircle(
-                color = Mark85Cyan,
-                radius = 2.6.dp.toPx(),
-                center = originPoint
-            )
-        }
-
+        // Draw crisp tracking boxes & corner brackets around every detected vehicle
         for ((index, item) in visibleItems.withIndex()) {
             val (track, mapped) = item
             val left = mapped.left
@@ -463,7 +389,7 @@ fun HolographicScannerOverlay(
             val boxW = mapped.width
             val boxH = mapped.height
             val tel = telemetryById[track.trackId]
-            val isOverspeed = track.category.isVehicle && SpeedLimitSignDetector.isSpeedExceeded(
+            val isOverspeed = SpeedLimitSignDetector.isSpeedExceeded(
                 measuredSpeedKmh = tel?.estimatedSpeedKmh,
                 isSpeedAvailable = tel?.isSpeedAvailable == true,
                 activeLimitKmh = activeSpeedLimitKmh
@@ -473,13 +399,13 @@ fun HolographicScannerOverlay(
                 track.trackId == selectedTrackId -> Mark85Cyan
                 else -> trackingLineColor(track.category, track.label)
             }
-            val isPrimary = index < 5 || track.trackId == selectedTrackId
+            val isPrimary = index < 6 || track.trackId == selectedTrackId
             val borderAlpha = when {
                 track.isCoasted -> 0.55f
                 isOverspeed -> 1.0f
                 track.trackId == selectedTrackId -> 1.0f
                 isPrimary -> 0.95f
-                else -> 0.65f
+                else -> 0.72f
             }
             val borderStyle = if (track.isCoasted) {
                 Stroke(width = borderWidth, pathEffect = dashEffect)
@@ -487,19 +413,18 @@ fun HolographicScannerOverlay(
                 Stroke(width = if (track.trackId == selectedTrackId || isOverspeed) 2.2.dp.toPx() else if (isPrimary) borderWidth else 1.2.dp.toPx())
             }
 
-            // Very subtle tint so camera view stays clear and uncluttered
+            // Subtle blue/neon holographic tint so camera feed stays clear
             drawRect(
                 color = baseColor.copy(alpha = if (track.isCoasted) 0.03f else if (isPrimary) 0.07f else 0.03f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH)
             )
             if (isPrimary) {
-                // Subtle dark halo for crisp contrast over bright street scenes
                 drawRect(
-                    color = Color.Black.copy(alpha = if (track.isCoasted) 0.30f else 0.52f),
+                    color = baseColor.copy(alpha = if (track.isCoasted) 0.14f else 0.24f),
                     topLeft = Offset(left, top),
                     size = Size(boxW, boxH),
-                    style = Stroke(width = shadowWidth)
+                    style = Stroke(width = shadowWidth + 1.2.dp.toPx())
                 )
             }
             drawRect(
@@ -509,9 +434,9 @@ fun HolographicScannerOverlay(
                 style = borderStyle
             )
 
-            // Crisp slim corner brackets for prioritized objects
+            // Crisp slim corner brackets for every prioritized vehicle
             if (isPrimary) {
-                val cornerLen = minOf(18.dp.toPx(), boxW * 0.24f, boxH * 0.24f)
+                val cornerLen = minOf(18.dp.toPx(), boxW * 0.26f, boxH * 0.26f)
                 if (cornerLen >= 4f) {
                     val shadowColor = Color.Black.copy(alpha = 0.65f)
                     val bracketColor = if (isOverspeed) AlertCrimson else if (track.trackId == selectedTrackId) Mark85Cyan else baseColor
@@ -536,80 +461,49 @@ fun HolographicScannerOverlay(
             }
         }
 
-        // Pass 2: Draw synchronized dark translucent telemetry pills for top 5 prioritized objects (plus selected);
-        // keep borders matched to each object's tracking line color (or crimson when exceeding road speed limit).
-        val compactTagStyle = TextStyle(
+        // Pass 2: Draw a LARGE numerical speed pill (NO object names!) strictly above each vehicle
+        // paired atomically by trackId with a thin glowing connecting line from that vehicle's box
+        // directly to its own speed pill. Unavailable/uncalibrated speeds show "-- km/h".
+        val speedValueStyle = TextStyle(
             color = TextPrimary,
             fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.5.sp
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.sp
         )
-        val dotRadius = 4.dp.toPx()
-        val dotRingRadius = 5.5.dp.toPx()
-        val thinBorderPx = 1.2.dp.toPx()
+        val thinBorderPx = 1.3.dp.toPx()
+        val glowLinePx = 5.0.dp.toPx()
+        val coreLinePx = 1.8.dp.toPx()
+        val speedGapPx = 18.dp.toPx()
 
         for ((index, item) in visibleItems.withIndex()) {
             val (track, mapped) = item
             val telemetry = telemetryById[track.trackId]
-            val isOverspeed = track.category.isVehicle && SpeedLimitSignDetector.isSpeedExceeded(
+            val isOverspeed = SpeedLimitSignDetector.isSpeedExceeded(
                 measuredSpeedKmh = telemetry?.estimatedSpeedKmh,
                 isSpeedAvailable = telemetry?.isSpeedAvailable == true,
                 activeLimitKmh = activeSpeedLimitKmh
             )
-            val boxColor = when {
+            val accentColor = when {
                 isOverspeed -> AlertCrimson
                 track.trackId == selectedTrackId -> Mark85Cyan
                 else -> trackingLineColor(track.category, track.label)
             }
+            val lineAlpha = if (track.isCoasted) 0.50f else 0.95f
 
-            if (index >= 5 && track.trackId != selectedTrackId) {
-                val dotCenter = Offset(
-                    x = ((mapped.left + mapped.right) * 0.5f).coerceIn(marginPx, w - marginPx),
-                    y = mapped.top.coerceIn(safeTopPx + marginPx, h - safeBottomPx - marginPx)
-                )
-                drawCircle(
-                    color = Mark85Glass.copy(alpha = 0.85f),
-                    radius = dotRingRadius,
-                    center = dotCenter
-                )
-                drawCircle(
-                    color = boxColor.copy(alpha = 0.92f),
-                    radius = dotRadius,
-                    center = dotCenter
-                )
+            // Strictly numerical vehicle movement speed OR "-- km/h" (never object names, never CALIBRATE/speed limit!)
+            val speedText = if (telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null) {
+                "${telemetry.estimatedSpeedKmh.toInt()} km/h"
+            } else {
+                "-- km/h"
+            }
+
+            if (index >= 8 && track.trackId != selectedTrackId) {
                 continue
             }
 
-            val shortName = DetectionLabelHelper.displayName(
-                rawLabel = track.label,
-                category = track.category,
-                confidence = track.confidence,
-                minCertainty = minCertaintyForLabel
-            )
-            val confPct = "${(track.confidence * 100f).toInt()}%"
-            val distText = telemetry?.estimatedDistanceMeters?.let { dist ->
-                if (dist < 10f) "${String.format(java.util.Locale.US, "%.1f", dist)}m" else "${dist.toInt()}m"
-            } ?: "-- m"
-            val speedText = when {
-                telemetry == null -> null
-                telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null -> {
-                    val v = telemetry.estimatedSpeedKmh.toInt()
-                    if (isOverspeed) "$v km/h OVER" else "$v km/h"
-                }
-                telemetry.speedReliability == SpeedReliability.UNCALIBRATED -> "CALIBRATE"
-                telemetry.speedReliability == SpeedReliability.ACQUIRING -> "ACQ..."
-                else -> "-- km/h"
-            }
-            val singleLineTag = if (speedText == null) {
-                "#${track.trackId} $shortName $confPct"
-            } else {
-                "#${track.trackId} $shortName $confPct • $distText • $speedText"
-            }
-
-            val pillBorderColor = if (isOverspeed) AlertCrimson else if (track.trackId == selectedTrackId) Mark85Cyan else boxColor
-            val tagMeasured = textMeasurer.measure(singleLineTag, style = compactTagStyle, maxLines = 1)
-            val pillW = tagMeasured.size.width + padH * 1.6f
-            val pillH = tagMeasured.size.height + padV * 1.4f
+            val tagMeasured = textMeasurer.measure(speedText, style = speedValueStyle, maxLines = 1)
+            val pillW = tagMeasured.size.width + padH * 1.8f
+            val pillH = tagMeasured.size.height + padV * 1.5f
 
             val placement = CoordinateMapper.computeLabelPlacement(
                 box = mapped,
@@ -620,20 +514,70 @@ fun HolographicScannerOverlay(
                 safeTopPx = safeTopPx,
                 safeBottomPx = safeBottomPx,
                 marginPx = marginPx,
-                gapPx = gapPx,
+                gapPx = speedGapPx,
                 occupied = occupiedLabels
             )
             occupiedLabels += placement
 
-            // Dark translucent Mark 85 glass pill with crisp thin border
+            // Thin glowing connecting line strictly binding THIS vehicle box to THIS speed pill
+            val link = TrackingLineHelper.computeSpeedCalloutLink(
+                trackId = track.trackId,
+                category = track.category,
+                rawLabel = track.label,
+                mappedBox = mapped,
+                pillPlacement = placement
+            )
+            if (link != null) {
+                val start = Offset(link.originX, link.originY)
+                val end = Offset(link.targetX, link.targetY)
+                drawLine(
+                    color = accentColor.copy(alpha = lineAlpha * 0.28f),
+                    start = start,
+                    end = end,
+                    strokeWidth = glowLinePx,
+                    cap = StrokeCap.Round,
+                    pathEffect = if (track.isCoasted) dashEffect else null
+                )
+                drawLine(
+                    color = accentColor.copy(alpha = lineAlpha),
+                    start = start,
+                    end = end,
+                    strokeWidth = coreLinePx,
+                    cap = StrokeCap.Round,
+                    pathEffect = if (track.isCoasted) dashEffect else null
+                )
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    radius = 4.2.dp.toPx(),
+                    center = start
+                )
+                drawCircle(
+                    color = accentColor.copy(alpha = lineAlpha),
+                    radius = 2.8.dp.toPx(),
+                    center = start
+                )
+                drawCircle(
+                    color = accentColor.copy(alpha = lineAlpha),
+                    radius = 2.4.dp.toPx(),
+                    center = end
+                )
+            }
+
+            // Dark translucent Mark 85 glass speed indicator pill with glowing thin border
             drawRoundRect(
-                color = Mark85Glass.copy(alpha = 0.80f),
+                color = accentColor.copy(alpha = if (isOverspeed) 0.30f else 0.16f),
+                topLeft = Offset(placement.left - 1.dp.toPx(), placement.top - 1.dp.toPx()),
+                size = Size(pillW + 2.dp.toPx(), pillH + 2.dp.toPx()),
+                cornerRadius = pillCorner
+            )
+            drawRoundRect(
+                color = Mark85Glass.copy(alpha = 0.86f),
                 topLeft = Offset(placement.left, placement.top),
                 size = Size(pillW, pillH),
                 cornerRadius = pillCorner
             )
             drawRoundRect(
-                color = pillBorderColor.copy(alpha = 0.92f),
+                color = accentColor.copy(alpha = lineAlpha),
                 topLeft = Offset(placement.left, placement.top),
                 size = Size(pillW, pillH),
                 cornerRadius = pillCorner,
@@ -641,7 +585,7 @@ fun HolographicScannerOverlay(
             )
             drawText(
                 textLayoutResult = tagMeasured,
-                topLeft = Offset(placement.left + padH * 0.8f, placement.top + padV * 0.7f)
+                topLeft = Offset(placement.left + padH * 0.9f, placement.top + padV * 0.75f)
             )
         }
     }

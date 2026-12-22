@@ -180,7 +180,7 @@ class VoiceAlertQueue {
      * Includes only REAL, available values (never fabricates distance, speed, or speed limit).
      *
      * Example:
-     * "सर, सामने एक कार है। दूरी 52 मीटर। अनुमानित गति 35 किलोमीटर प्रति घंटा। सड़क की गति सीमा 40 किलोमीटर प्रति घंटा है।"
+     * "सर, सामने एक कार है, लगभग 25 मीटर दूर है।"
      */
     fun formatHindiAlert(
         track: TrackedObject,
@@ -200,23 +200,29 @@ class VoiceAlertQueue {
 
         when {
             isCollisionRisk -> {
-                sentences += "सावधान सर! $dir $noun बहुत नज़दीक है।"
+                sentences += if (distanceMeters != null) {
+                    "सावधान सर! $dir $noun बहुत नज़दीक है, लगभग ${distanceMeters.roundToInt()} मीटर दूर है।"
+                } else {
+                    "सावधान सर! $dir $noun बहुत नज़दीक है।"
+                }
             }
             isOverspeed && speedKmh != null && speedLimitKmh != null -> {
                 sentences += "चेतावनी सर! $dir $noun की अनुमानित गति ${speedKmh.roundToInt()} किलोमीटर प्रति घंटा है, जो गति सीमा $speedLimitKmh से अधिक है।"
                 if (distanceMeters != null) {
-                    sentences += "दूरी ${distanceMeters.roundToInt()} मीटर।"
+                    sentences += "लगभग ${distanceMeters.roundToInt()} मीटर दूर है।"
                 }
                 return sentences.joinToString(" ")
             }
             else -> {
-                sentences += "सर, $dir एक $noun है।"
+                sentences += if (distanceMeters != null) {
+                    "सर, $dir एक $noun है, लगभग ${distanceMeters.roundToInt()} मीटर दूर है।"
+                } else {
+                    "सर, $dir एक $noun है।"
+                }
             }
         }
 
-        if (distanceMeters != null) {
-            sentences += "दूरी ${distanceMeters.roundToInt()} मीटर।"
-        }
+        // Only announce movement speed for road vehicles — never pedestrians.
         if (speedKmh != null && speedKmh >= 0f && track.category.isVehicle) {
             if (speedKmh < 1.8f) {
                 sentences += "अनुमानित गति 0 किलोमीटर प्रति घंटा।"

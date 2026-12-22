@@ -95,7 +95,7 @@ class SettingsRepository(private val context: Context) {
             hudGridEnabled = prefs[Keys.HUD_GRID] ?: true,
             laneGuidesEnabled = prefs[Keys.LANE_GUIDES] ?: true,
             thermalAutoThrottle = prefs[Keys.THERMAL_THROTTLE] ?: true,
-            longRangeRoiEnabled = prefs[Keys.LONG_RANGE_ROI] ?: false,
+            longRangeRoiEnabled = prefs[Keys.LONG_RANGE_ROI] ?: true,
             performancePreset = preset,
             hudOrangeHighlights = prefs[Keys.HUD_ORANGE_HIGHLIGHTS] ?: true,
             scanningAnimationEnabled = prefs[Keys.SCANNING_ANIMATION] ?: true,

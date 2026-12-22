@@ -297,7 +297,7 @@ data class AppSettings(
     val hudGridEnabled: Boolean = true,
     val laneGuidesEnabled: Boolean = true,
     val thermalAutoThrottle: Boolean = true,
-    val longRangeRoiEnabled: Boolean = false,
+    val longRangeRoiEnabled: Boolean = true,
     val performancePreset: PerformancePreset = PerformancePreset.BALANCED,
     val hudOrangeHighlights: Boolean = true,
     val scanningAnimationEnabled: Boolean = true,

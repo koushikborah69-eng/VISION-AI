@@ -81,4 +81,47 @@ object TrackingLineHelper {
             colorKey = resolveColorKey(category, rawLabel)
         )
     }
+
+    /**
+     * Computes a thin glowing connecting line pairing one vehicle's tracking box directly
+     * to its own floating speed indicator pill (never to another overlapping vehicle's pill).
+     */
+    fun computeSpeedCalloutLink(
+        trackId: Int,
+        category: ObjectCategory,
+        rawLabel: String,
+        mappedBox: ViewBox,
+        pillPlacement: LabelPlacement
+    ): TrackingLineEndpoints? {
+        if (!mappedBox.isVisible) return null
+        val boxCenterX = (mappedBox.left + mappedBox.right) * 0.5f
+        val boxTopY = mappedBox.top
+        val boxBottomY = mappedBox.bottom
+
+        val pillCenterX = pillPlacement.left + pillPlacement.width * 0.5f
+        val pillTopY = pillPlacement.top
+        val pillBottomY = pillPlacement.top + pillPlacement.height
+
+        // Connect box top-center to pill bottom-center when pill sits above the vehicle,
+        // otherwise attach neatly to the nearest side/edge of the box and pill.
+        val anchorOnBoxX = boxCenterX.coerceIn(mappedBox.left, mappedBox.right)
+        val (boxAnchorY, pillAnchorY) = when {
+            pillBottomY <= boxTopY + 4f -> boxTopY to pillBottomY
+            pillTopY >= boxBottomY - 4f -> boxBottomY to pillTopY
+            else -> ((mappedBox.top + mappedBox.bottom) * 0.5f) to (pillPlacement.top + pillPlacement.height * 0.5f)
+        }
+        val pillAnchorX = when {
+            pillPlacement.left > anchorOnBoxX -> pillPlacement.left
+            pillPlacement.left + pillPlacement.width < anchorOnBoxX -> pillPlacement.left + pillPlacement.width
+            else -> pillCenterX
+        }
+        return TrackingLineEndpoints(
+            trackId = trackId,
+            originX = anchorOnBoxX,
+            originY = boxAnchorY,
+            targetX = pillAnchorX,
+            targetY = pillAnchorY,
+            colorKey = resolveColorKey(category, rawLabel)
+        )
+    }
 }

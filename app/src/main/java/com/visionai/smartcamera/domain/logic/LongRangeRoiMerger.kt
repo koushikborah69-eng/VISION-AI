@@ -28,6 +28,24 @@ object LongRangeRoiMerger {
         )
     }
 
+    /**
+     * Tighter horizon-centered ROI crop (42% width x 42% height, ~2.4x zoom inside a 320x320 model)
+     * tailored for distant road vehicles up to ~50m when visually distinguishable in the frame.
+     */
+    fun longRangeHorizonRoi(horizonYRatio: Float = 0.48f): NormalizedBox {
+        val halfW = 0.21f
+        val halfH = 0.21f
+        val centerY = horizonYRatio.coerceIn(0.30f, 0.65f)
+        val top = (centerY - halfH * 0.85f).coerceIn(0f, 0.58f)
+        val bottom = (top + halfH * 2f).coerceAtMost(1f)
+        return NormalizedBox(
+            left = 0.5f - halfW,
+            top = top,
+            right = 0.5f + halfW,
+            bottom = bottom
+        )
+    }
+
     fun remapFromRoi(roiDetections: List<DetectedObject>, roi: NormalizedBox): List<DetectedObject> {
         if (roiDetections.isEmpty()) return emptyList()
         val roiW = roi.width.coerceAtLeast(1e-4f)
@@ -47,7 +65,7 @@ object LongRangeRoiMerger {
         fullFrameDetections: List<DetectedObject>,
         roiDetections: List<DetectedObject>,
         roi: NormalizedBox,
-        iouThreshold: Float = 0.45f,
+        iouThreshold: Float = 0.42f,
         maxDetections: Int = 20
     ): List<DetectedObject> {
         if (roiDetections.isEmpty()) return fullFrameDetections
@@ -55,7 +73,8 @@ object LongRangeRoiMerger {
         return DetectionPostProcessor.nonMaxSuppression(
             detections = fullFrameDetections + remappedRoi,
             iouThreshold = iouThreshold,
-            maxDetections = maxDetections
+            maxDetections = maxDetections,
+            suppressCrossClassConflicts = true
         )
     }
 }

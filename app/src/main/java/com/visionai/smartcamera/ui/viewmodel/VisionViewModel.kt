@@ -133,9 +133,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private val tracker = ObjectTracker(
         iouMatchThreshold = 0.25f,
-        maxMissedFrames = 10,
-        maxCoastFrames = 4,
-        minHitsToCoast = 2
+        maxMissedFrames = 5,
+        maxCoastFrames = 2,
+        minHitsToCoast = 2,
+        maxCoastAgeMs = 450L
     )
     private val deduplicator = AnnouncementDeduplicator()
     private val dashcamEngine = DashcamKinematicsEngine()
@@ -463,20 +464,21 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
         val rawFloor = (settings.confidenceThreshold - DetectionVerifier.POSSIBLE_FLOOR_MARGIN)
             .coerceAtLeast(0.45f)
-        val earlyFloor = (settings.confidenceThreshold - 0.08f).coerceAtLeast(0.50f)
+        val earlyFloor = (settings.confidenceThreshold - 0.12f).coerceAtLeast(0.50f)
         val fullResult = objectDetector.detect(
             bitmap = bitmap,
             confidenceThreshold = rawFloor,
             earlyVehicleThreshold = earlyFloor,
             maxDetections = settings.maxDetections,
-            timestampMs = timestampMs
+            timestampMs = timestampMs,
+            enhanceContrast = motionMetrics.isLowLight
         )
         var combinedDetections = fullResult.detections
         var totalInferenceMs = fullResult.inferenceTimeMs
 
-        // Optional Long-Range center-ROI zoomed crop pass for distant vehicles, people & signs
+        // Long-Range horizon-ROI zoomed crop (~2.4x magnification) for distant vehicles up to ~50m
         if (settings.longRangeRoiEnabled && fullResult.errorMessage == null && !bitmap.isRecycled && bitmap.width >= 320 && bitmap.height >= 240) {
-            val roi = LongRangeRoiMerger.defaultCenterRoi(horizonState.value.horizonYRatio)
+            val roi = LongRangeRoiMerger.longRangeHorizonRoi(horizonState.value.horizonYRatio)
             val cropLeft = (roi.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
             val cropTop = (roi.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
             val cropW = (roi.width * bitmap.width).toInt().coerceIn(1, bitmap.width - cropLeft)
@@ -484,13 +486,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             val cropBitmap = runCatching { Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH) }.getOrNull()
             if (cropBitmap != null) {
                 try {
-                    val roiThr = (settings.confidenceThreshold - 0.04f).coerceAtLeast(0.55f)
+                    val roiThr = (settings.confidenceThreshold - 0.08f).coerceAtLeast(0.50f)
                     val roiRes = objectDetector.detect(
                         bitmap = cropBitmap,
                         confidenceThreshold = roiThr,
                         earlyVehicleThreshold = roiThr,
                         maxDetections = settings.maxDetections,
-                        timestampMs = timestampMs
+                        timestampMs = timestampMs,
+                        enhanceContrast = true
                     )
                     totalInferenceMs += roiRes.inferenceTimeMs
                     if (roiRes.errorMessage == null) {

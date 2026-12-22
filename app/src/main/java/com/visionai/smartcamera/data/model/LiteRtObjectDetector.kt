@@ -2,6 +2,8 @@ package com.visionai.smartcamera.data.model
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Log
@@ -59,6 +61,23 @@ class LiteRtObjectDetector {
     private var reusableScaledBitmap: Bitmap? = null
     private var reusableCanvas: Canvas? = null
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val contrastBoostPaint: Paint by lazy {
+        Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            val contrast = 1.14f
+            val brightness = 6f
+            val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast, 0f, 0f, translate,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+    }
     private val dstRect = Rect()
     private var activeLabels: List<String> = CocoLabels.EFFICIENTDET_COCO_90_LABELS
     private var activeAcceleratorName: String = "CPU"
@@ -221,7 +240,8 @@ class LiteRtObjectDetector {
         confidenceThreshold: Float,
         maxDetections: Int,
         timestampMs: Long,
-        earlyVehicleThreshold: Float? = null
+        earlyVehicleThreshold: Float? = null,
+        enhanceContrast: Boolean = false
     ): InferenceResult = withContext(inferenceDispatcher) {
         val interp = interpreter ?: return@withContext InferenceResult(
             detections = emptyList(),
@@ -245,8 +265,9 @@ class LiteRtObjectDetector {
         }
 
         val startNs = System.nanoTime()
+        val activePaint = if (enhanceContrast) contrastBoostPaint else scalePaint
         val argbBitmap = try {
-            if (bitmap.width == inputWidth && bitmap.height == inputHeight && bitmap.config == Bitmap.Config.ARGB_8888) {
+            if (!enhanceContrast && bitmap.width == inputWidth && bitmap.height == inputHeight && bitmap.config == Bitmap.Config.ARGB_8888) {
                 bitmap
             } else {
                 val target = reusableScaledBitmap?.takeIf {
@@ -257,7 +278,7 @@ class LiteRtObjectDetector {
                     dstRect.set(0, 0, inputWidth, inputHeight)
                 }
                 val canvas = reusableCanvas ?: Canvas(target).also { reusableCanvas = it }
-                canvas.drawBitmap(bitmap, null, dstRect, scalePaint)
+                canvas.drawBitmap(bitmap, null, dstRect, activePaint)
                 target
             }
         } catch (e: Throwable) {

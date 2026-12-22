@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -153,11 +154,10 @@ class LongDistanceSpeedAndTrackingTest {
         }
 
         val ped = lastResult.single()
-        assertTrue(ped.isSpeedAvailable)
-        assertEquals(SpeedReliability.CALIBRATED_ESTIMATE, ped.speedReliability)
-        assertFalse(ped.isStationary)
-        assertNotNull(ped.estimatedSpeedKmh)
-        assertTrue("Expected realistic pedestrian speed 3..9 km/h, got ${ped.estimatedSpeedKmh}", ped.estimatedSpeedKmh!! in 3f..9f)
+        assertFalse("Pedestrian speed must stay disabled", ped.isSpeedAvailable)
+        assertEquals(SpeedReliability.UNAVAILABLE, ped.speedReliability)
+        assertNull(ped.estimatedSpeedKmh)
+        assertNotNull("Pedestrian distance should still be computed for warnings", ped.estimatedDistanceMeters)
     }
 
     @Test
@@ -243,10 +243,11 @@ class LongDistanceSpeedAndTrackingTest {
         assertEquals(3, byId.size)
         val carSpeed = byId.getValue(1).estimatedSpeedKmh!!
         val bikeSpeed = byId.getValue(2).estimatedSpeedKmh!!
-        val pedSpeed = byId.getValue(3).estimatedSpeedKmh!!
+        val pedTel = byId.getValue(3)
         assertTrue("Expected moving car speed near 36 km/h, got $carSpeed", carSpeed in 28f..44f)
         assertEquals(0f, bikeSpeed, 0.01f)
-        assertEquals(0f, pedSpeed, 0.01f)
+        assertFalse("Pedestrian speed must be disabled", pedTel.isSpeedAvailable)
+        assertNull(pedTel.estimatedSpeedKmh)
 
         engine.reset()
         // After reset, first frame must return ACQUIRING with null speed (no leftover history)
