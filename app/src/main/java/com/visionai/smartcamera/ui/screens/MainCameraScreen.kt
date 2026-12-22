@@ -1,10 +1,17 @@
 package com.visionai.smartcamera.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.Surface as AndroidSurface
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -211,7 +218,35 @@ fun MainCameraScreen(
     val lastInferenceError by viewModel.lastInferenceError.collectAsStateWithLifecycle()
     val lastInferenceMs by viewModel.lastInferenceMs.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val speedLimitState by viewModel.speedLimitState.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
+
+    // Keep CameraX target rotation and compass heading synced across Portrait <-> Landscape
+    // without recreating the Activity or restarting the camera preview.
+    DisposableEffect(context) {
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val readRotation: () -> Int = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display?.rotation ?: AndroidSurface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION")
+                (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+                    ?.defaultDisplay?.rotation ?: AndroidSurface.ROTATION_0
+            }
+        }
+        viewModel.updateCameraDisplayRotation(readRotation())
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                viewModel.updateCameraDisplayRotation(readRotation())
+            }
+        }
+        displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            displayManager?.unregisterDisplayListener(listener)
+        }
+    }
 
     LaunchedEffect(statusToast) {
         statusToast?.let {
@@ -275,12 +310,15 @@ fun MainCameraScreen(
     val gpsSpeedText = gpsState.formattedSpeed()
     val speedSourceLabel = gpsState.status.shortLabel
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
             .testTag("main_camera_screen")
     ) {
+        val isLandscape = maxWidth > maxHeight
+        val overspeedHazard = hazards.firstOrNull { it.id.startsWith("overspeed_") }
+
         // Full-Screen Live CameraX Preview
         AndroidView(
             factory = { ctx ->
@@ -319,10 +357,12 @@ fun MainCameraScreen(
             showScanningAnimation = appSettings.scanningAnimationEnabled,
             isModelReady = modelStatus is ModelStatus.Ready,
             selectedTrackId = selectedTrackId,
-            minCertaintyForLabel = appSettings.confidenceThreshold
+            minCertaintyForLabel = appSettings.confidenceThreshold,
+            activeSpeedLimitKmh = speedLimitState.limitKmh,
+            trackingOriginBottomInsetPx = bottomHudHeightPx.toFloat()
         )
 
-        // 1. TOP PANEL: Time • GPS • Compass • Camera • AI • Mode Switch • Settings
+        // 1. TOP PANEL: Time • GPS • Compass • Camera • AI • Speed Limit • Mode Switch • Settings
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -334,8 +374,11 @@ fun MainCameraScreen(
                     )
                 )
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(
+                    horizontal = if (isLandscape) 12.dp else 8.dp,
+                    vertical = if (isLandscape) 3.dp else 6.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
         ) {
             Mark85TopPanel(
                 activeHudMode = activeHudMode,
@@ -380,8 +423,49 @@ fun MainCameraScreen(
                     }
                 },
                 onOpenSettings = onOpenSettings,
-                onOpenCalibration = { showCalibrationDialog = true }
+                onOpenCalibration = { showCalibrationDialog = true },
+                speedLimitState = speedLimitState,
+                isLandscape = isLandscape
             )
+
+            AnimatedVisibility(visible = overspeedHazard != null) {
+                overspeedHazard?.let { hazard ->
+                    Surface(
+                        color = AlertCrimson.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("overspeed_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "Speed limit exceeded warning",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "OVER LIMIT • ${hazard.description}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = JetBrainsMonoFontFamily
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
 
             MissingModelBanner(
                 modelStatus = modelStatus,
@@ -405,16 +489,24 @@ fun MainCameraScreen(
             }
         }
 
-        // 2 & 3. LEFT & RIGHT FLOATING TELEMETRY RAILS (width-adaptive so center target corridor stays clear)
+        // 2 & 3. LEFT & RIGHT FLOATING TELEMETRY RAILS (width-adaptive for Portrait & Landscape)
         if (appSettings.showTelemetryPanels) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.CenterStart)
-                    .padding(horizontal = 6.dp)
+                    .padding(horizontal = if (isLandscape) 12.dp else 6.dp)
             ) {
-                val leftRailMax = (maxWidth * 0.31f).coerceIn(104.dp, 130.dp)
-                val rightRailMax = (maxWidth * 0.33f).coerceIn(110.dp, 140.dp)
+                val leftRailMax = if (isLandscape) {
+                    (maxWidth * 0.20f).coerceIn(104.dp, 148.dp)
+                } else {
+                    (maxWidth * 0.31f).coerceIn(104.dp, 130.dp)
+                }
+                val rightRailMax = if (isLandscape) {
+                    (maxWidth * 0.22f).coerceIn(110.dp, 160.dp)
+                } else {
+                    (maxWidth * 0.33f).coerceIn(110.dp, 140.dp)
+                }
 
                 Mark85LeftPanel(
                     health = deviceHealth,
@@ -462,8 +554,11 @@ fun MainCameraScreen(
                     )
                 )
                 .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(
+                    horizontal = if (isLandscape) 12.dp else 8.dp,
+                    vertical = if (isLandscape) 3.dp else 6.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
         ) {
             // Mode-adaptive compact summary strip
             when (activeHudMode) {
@@ -719,7 +814,7 @@ fun MainCameraScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 220.dp)
+                .padding(bottom = if (isLandscape) 140.dp else 220.dp)
         )
     }
 

@@ -37,3 +37,11 @@ val Mark85Glass = Color(0xB3040B16)
 val Mark85GlassLight = Color(0x8A071629)
 val Mark85BorderCyan = Color(0x9900F0FF)
 val Mark85BorderOrange = Color(0xCCFF6D00)
+
+// Individual Object Tracking Line Colors
+val TrackingCarGreen = Color(0xFF00E676)
+val TrackingBikeBlue = Color(0xFF2979FF)
+val TrackingPersonPink = Color(0xFFFF4081)
+val TrackingAutoYellow = Color(0xFFFFEA00)
+val TrackingTruckOrange = Color(0xFFFF9100)
+

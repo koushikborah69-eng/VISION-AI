@@ -27,6 +27,7 @@ import com.visionai.smartcamera.data.memory.VisualMemoryRepository
 import com.visionai.smartcamera.data.model.LiteRtObjectDetector
 import com.visionai.smartcamera.data.model.ModelRepository
 import com.visionai.smartcamera.data.ocr.MlKitOcrEngine
+import com.visionai.smartcamera.data.ocr.RoadSignScanner
 import com.visionai.smartcamera.data.preferences.SettingsRepository
 import com.visionai.smartcamera.data.voice.HindiVoiceAssistant
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
@@ -44,6 +45,8 @@ import com.visionai.smartcamera.domain.logic.MemoryQueryResult
 import com.visionai.smartcamera.domain.logic.ObjectTracker
 import com.visionai.smartcamera.domain.logic.PerClassCooldowns
 import com.visionai.smartcamera.domain.logic.SceneUnderstandingEngine
+import com.visionai.smartcamera.domain.logic.SpeedLimitSignDetector
+import com.visionai.smartcamera.domain.logic.SpeedLimitState
 import com.visionai.smartcamera.domain.logic.VoiceAlertQueue
 import com.visionai.smartcamera.domain.logic.VoiceCommand
 import com.visionai.smartcamera.domain.logic.VoiceCommandParser
@@ -189,6 +192,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile
     private var lastOcrTickMs: Long = 0L
+    @Volatile
+    private var lastSpeedLimitScanMs: Long = 0L
+    private val isSpeedLimitScanBusy = AtomicBoolean(false)
+
+    private val _speedLimitState = MutableStateFlow(SpeedLimitState())
+    val speedLimitState: StateFlow<SpeedLimitState> = _speedLimitState.asStateFlow()
 
     private val _modelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NotInstalled)
     val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
@@ -411,7 +420,31 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             !_ocrBusy.value && (timestampMs - lastOcrTickMs) >= 950L
         if (shouldRunLiveOcr) {
             lastOcrTickMs = timestampMs
-            runOcrOnBitmap(bitmap, rotation)
+            runOcrOnBitmap(bitmap, 0)
+        } else if (_isScanningEnabled.value &&
+            !_ocrBusy.value &&
+            (timestampMs - lastSpeedLimitScanMs) >= 1200L &&
+            isSpeedLimitScanBusy.compareAndSet(false, true)
+        ) {
+            lastSpeedLimitScanMs = timestampMs
+            val signBitmapCopy = runCatching {
+                if (!bitmap.isRecycled) bitmap.copy(Bitmap.Config.ARGB_8888, false) else null
+            }.getOrNull()
+            if (signBitmapCopy != null) {
+                val signBoxesSnapshot = _trackedObjects.value
+                    .filter { it.category == com.visionai.smartcamera.domain.model.ObjectCategory.TRAFFIC_SIGN }
+                    .map { it.boundingBox }
+                viewModelScope.launch(Dispatchers.Default) {
+                    try {
+                        scanSpeedLimitSignFromBitmap(signBitmapCopy, signBoxesSnapshot, timestampMs)
+                    } finally {
+                        if (!signBitmapCopy.isRecycled) signBitmapCopy.recycle()
+                        isSpeedLimitScanBusy.set(false)
+                    }
+                }
+            } else {
+                isSpeedLimitScanBusy.set(false)
+            }
         }
 
         val currentStatus = _modelStatus.value
@@ -546,11 +579,22 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             horizonYRatio = activeHorizonY,
             egoSpeedMetersPerSec = liveGpsSpeedMps ?: rawCal.egoSpeedMetersPerSec
         )
+        // Expire old road speed-limit sign cleanly back to SPEED LIMIT UNKNOWN if unseen past TTL
+        val activeSpeedLimit = SpeedLimitSignDetector.mergeWithPrevious(
+            previous = _speedLimitState.value,
+            detected = null,
+            nowMs = timestampMs
+        )
+        if (activeSpeedLimit != _speedLimitState.value) {
+            _speedLimitState.value = activeSpeedLimit
+        }
+
         val (telemetries, hazards) = dashcamEngine.analyze(
             tracks = tracks,
             calibration = cal,
             timestampMs = timestampMs,
-            cameraShiftXNorm = motionMetrics.cameraShiftXNorm
+            cameraShiftXNorm = motionMetrics.cameraShiftXNorm,
+            activeSpeedLimitKmh = activeSpeedLimit.limitKmh
         )
 
         // Publish tracks, telemetries, hazards, and frame size together so overlays never render mismatched IDs
@@ -586,7 +630,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 ),
                 nowMs = timestampMs,
                 minVerifiedConfidence = settings.confidenceThreshold,
-                isLowLight = motionMetrics.isLowLight
+                isLowLight = motionMetrics.isLowLight,
+                activeSpeedLimitKmh = activeSpeedLimit.limitKmh
             )
             if (roadAlert != null) {
                 val effectivePriority = if (vSettings.urgentRoadInterruptsOcr) {
@@ -1002,14 +1047,63 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun runOcrOnBitmap(bitmap: Bitmap, rotation: Int) {
         _ocrBusy.value = true
+        val signBoxes = _trackedObjects.value
+            .filter { it.category == com.visionai.smartcamera.domain.model.ObjectCategory.TRAFFIC_SIGN }
+            .map { it.boundingBox }
         ocrEngine.recognizeFromBitmap(bitmap, rotation, _ocrScriptFilter.value)
             .onSuccess { result ->
                 _ocrResult.value = result
+                val redBorders = result.blocks.mapIndexedNotNull { idx, blk ->
+                    if (RoadSignScanner.hasRedSignBorder(bitmap, blk.boundingBox)) idx to true else null
+                }.toMap()
+                val detected = SpeedLimitSignDetector.detectFromOcrBlocks(
+                    blocks = result.blocks,
+                    timestampMs = result.timestampMs,
+                    hasRedSignBorderByIndex = redBorders,
+                    trafficSignBoxes = signBoxes
+                )
+                _speedLimitState.value = SpeedLimitSignDetector.mergeWithPrevious(
+                    previous = _speedLimitState.value,
+                    detected = detected,
+                    nowMs = result.timestampMs
+                )
             }
             .onFailure { err ->
                 Log.e(TAG, "OCR error", err)
             }
         _ocrBusy.value = false
+    }
+
+    private suspend fun scanSpeedLimitSignFromBitmap(
+        bitmap: Bitmap,
+        signBoxes: List<com.visionai.smartcamera.domain.model.NormalizedBox>,
+        timestampMs: Long
+    ) {
+        ocrEngine.recognizeFromBitmap(bitmap, 0, OcrScriptFilter.BOTH)
+            .onSuccess { result ->
+                val redBorders = result.blocks.mapIndexedNotNull { idx, blk ->
+                    if (RoadSignScanner.hasRedSignBorder(bitmap, blk.boundingBox)) idx to true else null
+                }.toMap()
+                val detected = SpeedLimitSignDetector.detectFromOcrBlocks(
+                    blocks = result.blocks,
+                    timestampMs = timestampMs,
+                    hasRedSignBorderByIndex = redBorders,
+                    trafficSignBoxes = signBoxes
+                )
+                _speedLimitState.value = SpeedLimitSignDetector.mergeWithPrevious(
+                    previous = _speedLimitState.value,
+                    detected = detected,
+                    nowMs = timestampMs
+                )
+            }
+            .onFailure { err ->
+                Log.d(TAG, "Speed-limit scan skipped: ${err.localizedMessage}")
+            }
+    }
+
+    fun updateCameraDisplayRotation(rotation: Int) {
+        cameraManager.updateTargetRotation(rotation)
+        sensorMonitor.displayRotation = rotation
     }
 
     fun speakOcrResult() {

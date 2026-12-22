@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
+import com.visionai.smartcamera.domain.logic.SpeedLimitState
 import com.visionai.smartcamera.domain.model.DetectionLabelHelper
 import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.ModelStatus
@@ -115,6 +116,8 @@ fun Mark85TopPanel(
     onGpsClick: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCalibration: () -> Unit,
+    speedLimitState: SpeedLimitState = SpeedLimitState(),
+    isLandscape: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var clockText by remember {
@@ -247,13 +250,15 @@ fun Mark85TopPanel(
                 onClick = onOpenCalibration,
                 testTag = "top_ai_chip"
             )
+
+            RoadSpeedLimitBadge(speedLimitState = speedLimitState)
         }
 
-        // Row 2: Compact Mark 85 Mode Switch + Settings gear icon
+        // Row 2: Compact Mark 85 Mode Switch + Settings gear icon (kept extra slim in landscape)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
         ) {
             Surface(
                 color = Mark85GlassLight,
@@ -906,6 +911,63 @@ private fun TelemetryRow(label: String, value: String, valueColor: Color) {
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+fun RoadSpeedLimitBadge(
+    speedLimitState: SpeedLimitState,
+    modifier: Modifier = Modifier
+) {
+    if (speedLimitState.isKnown && speedLimitState.limitKmh != null) {
+        Surface(
+            color = Color.White,
+            shape = CircleShape,
+            border = BorderStroke(3.dp, AlertCrimson),
+            modifier = modifier
+                .size(38.dp)
+                .testTag("speed_limit_sign_badge")
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "${speedLimitState.limitKmh}",
+                    style = hudMonoStyle(12.5f),
+                    color = Color.Black,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "KM/H",
+                    style = hudMonoStyle(5.5f),
+                    color = Color.Black,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    } else {
+        Surface(
+            color = Mark85Glass,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, TextSecondary.copy(alpha = 0.55f)),
+            modifier = modifier.testTag("speed_limit_unknown_badge")
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "SPEED LIMIT UNKNOWN",
+                    style = hudMonoStyle(8.5f),
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
     }
 }
 

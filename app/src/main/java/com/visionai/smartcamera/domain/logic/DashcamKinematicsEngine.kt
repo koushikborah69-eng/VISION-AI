@@ -49,7 +49,8 @@ class DashcamKinematicsEngine(
         tracks: List<TrackedObject>,
         calibration: CameraCalibrationConfig,
         timestampMs: Long,
-        cameraShiftXNorm: Float = 0f
+        cameraShiftXNorm: Float = 0f,
+        activeSpeedLimitKmh: Int? = null
     ): Pair<List<VehicleTelemetry>, List<DashcamHazard>> {
         cumulativeCamShiftXNorm += cameraShiftXNorm
         val activeIds = tracks.map { it.trackId }.toSet()
@@ -289,6 +290,20 @@ class DashcamKinematicsEngine(
                     title = "Close Lead Vehicle",
                     description = "${track.label} occupying large center frame width",
                     severity = HazardSeverity.WARNING,
+                    trackId = track.trackId,
+                    estimatedDistanceMeters = estimatedDistance
+                )
+            }
+
+            if (track.category.isVehicle &&
+                SpeedLimitSignDetector.isSpeedExceeded(speedKmh, isSpeedAvailable, activeSpeedLimitKmh)
+            ) {
+                val measuredInt = speedKmh?.toInt() ?: 0
+                hazards += DashcamHazard(
+                    id = "overspeed_${track.trackId}",
+                    title = "Speed Limit Exceeded",
+                    description = "${track.label.uppercase()} #${track.trackId}: $measuredInt / $activeSpeedLimitKmh km/h",
+                    severity = HazardSeverity.CRITICAL,
                     trackId = track.trackId,
                     estimatedDistanceMeters = estimatedDistance
                 )

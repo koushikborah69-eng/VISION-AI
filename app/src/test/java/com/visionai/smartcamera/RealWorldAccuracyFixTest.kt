@@ -239,7 +239,7 @@ class RealWorldAccuracyFixTest {
         )
         val firstAlert = queue.buildNextRoadAlert(f3, emptyList(), cooldowns, nowMs = 400L)
         assertNotNull(firstAlert)
-        assertEquals("सामने एक व्यक्ति दिखाई दे रहा है।", firstAlert!!.hindiText)
+        assertEquals("सावधान सर! सामने व्यक्ति बहुत नज़दीक है।", firstAlert!!.hindiText)
 
         // Frame 4 (10s later, same track still visible): must NOT repeat
         val f4 = tracker.update(

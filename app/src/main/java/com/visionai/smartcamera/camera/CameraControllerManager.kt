@@ -74,6 +74,7 @@ class CameraControllerManager(
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
+    private var previewRef: Preview? = null
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageAnalysis: ImageAnalysis? = null
@@ -212,6 +213,7 @@ class CameraControllerManager(
                 }
 
                 camera = boundCamera
+                previewRef = preview
                 imageCapture = imgCapture
                 videoCapture = if (videoSupported) vidCapture else null
                 imageAnalysis = analysis
@@ -475,6 +477,16 @@ class CameraControllerManager(
         _hardwareState.value = _hardwareState.value.copy(exposureIndex = clamped)
     }
 
+    fun updateTargetRotation(rotation: Int) {
+        runCatching {
+            previewRef?.targetRotation = rotation
+            imageCapture?.targetRotation = rotation
+            videoCapture?.targetRotation = rotation
+            imageAnalysis?.targetRotation = rotation
+            Log.d(TAG, "Updated CameraX targetRotation=$rotation without restarting camera")
+        }
+    }
+
     fun tapToFocus(x: Float, y: Float) {
         val cam = camera ?: return
         val pv = previewViewRef ?: return
@@ -492,6 +504,7 @@ class CameraControllerManager(
             cameraProvider?.unbindAll()
         }
         camera = null
+        previewRef = null
         boundLifecycleRef = null
         boundUseBackCamera = null
         analysisFrameCount = 0L

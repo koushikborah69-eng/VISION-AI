@@ -82,6 +82,8 @@ class DeviceSensorMonitor(context: Context) : SensorEventListener {
     var isCalibrated: Boolean = false
     @Volatile
     var baseHorizonYRatio: Float = 0.50f
+    @Volatile
+    var displayRotation: Int = android.view.Surface.ROTATION_0
 
     private val _horizonState = MutableStateFlow(HorizonState())
     val horizonState: StateFlow<HorizonState> = _horizonState.asStateFlow()
@@ -137,14 +139,7 @@ class DeviceSensorMonitor(context: Context) : SensorEventListener {
                 val roll = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
                 val pitch = (Math.toDegrees(orientationAngles[1].toDouble()).toFloat() + 90f)
 
-                // Remap axes for upright portrait rear camera: device +X = right, -Z = forward optical axis.
-                // (X × -Z = +Y up, keeping getOrientation() azimuth aligned with where the rear lens points.)
-                SensorManager.remapCoordinateSystem(
-                    rotationMatrix,
-                    SensorManager.AXIS_X,
-                    SensorManager.AXIS_MINUS_Z,
-                    remappedRotationMatrix
-                )
+                remapForDisplayRotation(rotationMatrix, remappedRotationMatrix)
                 SensorManager.getOrientation(remappedRotationMatrix, orientationAngles)
                 val rawAzimuth = CompassState.normalizeAzimuth(
                     Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
@@ -163,12 +158,7 @@ class DeviceSensorMonitor(context: Context) : SensorEventListener {
                 System.arraycopy(event.values, 0, lastMag, 0, minOf(3, event.values.size))
                 hasMag = true
                 if (hasAccel && SensorManager.getRotationMatrix(rotationMatrix, null, lastAccel, lastMag)) {
-                    SensorManager.remapCoordinateSystem(
-                        rotationMatrix,
-                        SensorManager.AXIS_X,
-                        SensorManager.AXIS_MINUS_Z,
-                        remappedRotationMatrix
-                    )
+                    remapForDisplayRotation(rotationMatrix, remappedRotationMatrix)
                     SensorManager.getOrientation(remappedRotationMatrix, orientationAngles)
                     val rawAzimuth = CompassState.normalizeAzimuth(
                         Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
@@ -197,6 +187,16 @@ class DeviceSensorMonitor(context: Context) : SensorEventListener {
                 )
             }
         }
+    }
+
+    private fun remapForDisplayRotation(inMatrix: FloatArray, outMatrix: FloatArray) {
+        val (axisX, axisY) = when (displayRotation) {
+            android.view.Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_Z
+            android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Z
+            android.view.Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_MINUS_Z
+            else -> SensorManager.AXIS_X to SensorManager.AXIS_MINUS_Z
+        }
+        SensorManager.remapCoordinateSystem(inMatrix, axisX, axisY, outMatrix)
     }
 
     private fun publishCompassAzimuth(rawAzimuthDeg: Float) {
