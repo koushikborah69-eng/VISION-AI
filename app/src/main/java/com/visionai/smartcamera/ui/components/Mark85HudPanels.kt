@@ -34,13 +34,20 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FlashlightOff
+import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.GpsOff
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.ScreenLockLandscape
+import androidx.compose.material.icons.filled.ScreenLockPortrait
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -67,8 +74,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionai.smartcamera.data.voice.VoiceAssistantState
+import com.visionai.smartcamera.domain.logic.NightVisionState
+import com.visionai.smartcamera.domain.logic.OrientationLockMode
 import com.visionai.smartcamera.domain.logic.SpeedLimitState
-import com.visionai.smartcamera.domain.model.DetectionLabelHelper
+import com.visionai.smartcamera.domain.logic.TrackingLineHelper
 import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.MotionDirection
@@ -117,6 +126,10 @@ fun Mark85TopPanel(
     onOpenSettings: () -> Unit,
     onOpenCalibration: () -> Unit,
     speedLimitState: SpeedLimitState = SpeedLimitState(),
+    orientationLockMode: OrientationLockMode = OrientationLockMode.AUTO,
+    batteryPercent: Int? = null,
+    nightVisionEnabled: Boolean = false,
+    onCycleOrientationLock: () -> Unit = {},
     isLandscape: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -168,93 +181,111 @@ fun Mark85TopPanel(
             .testTag("mark85_top_panel"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Row 1: Real clock, GPS, Compass, Camera, AI, Settings gear
+        // Row 1: Prominent SPEED LIMIT display + compact status chips + Orientation Lock + Settings
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 5.dp)
         ) {
-            HudStatusBadge(text = clockText, accent = Mark85Cyan)
-
-            Surface(
-                onClick = onGpsClick,
-                color = Mark85Glass,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, gpsAccent.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("top_gps_chip")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = if (gpsState.status == GpsLockStatus.LOCKED) Icons.Filled.GpsFixed else Icons.Filled.GpsOff,
-                        contentDescription = "GPS status",
-                        tint = gpsAccent,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = gpsLabel,
-                        style = hudMonoStyle(9.5f),
-                        color = gpsAccent,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            Surface(
-                color = Mark85Glass,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, Mark85Cyan.copy(alpha = 0.45f)),
-                modifier = Modifier.testTag("top_compass_chip")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Explore,
-                        contentDescription = "Compass heading",
-                        tint = if (compassState.isAvailable) Mark85Cyan else TextSecondary,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = compassState.formattedShort(),
-                        style = hudMonoStyle(9.5f),
-                        color = if (compassState.isAvailable) TextPrimary else TextSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            HudStatusBadge(
-                text = when {
-                    isRecording -> "REC ${recordingSec}s"
-                    isCameraActive -> "CAM LIVE"
-                    else -> "CAM IDLE"
-                },
-                accent = if (isRecording) AlertCrimson else if (isCameraActive) NeonMint else TextSecondary
-            )
-
-            HudStatusBadge(
-                text = aiLabel,
-                accent = aiAccent,
-                onClick = onOpenCalibration,
-                testTag = "top_ai_chip"
-            )
-
             RoadSpeedLimitBadge(speedLimitState = speedLimitState)
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HudStatusBadge(
+                    text = if (nightVisionEnabled) "50M • NV ON" else "50M SCAN",
+                    accent = if (nightVisionEnabled) NeonMint else Mark85Cyan
+                )
+
+                HudStatusBadge(text = clockText, accent = Mark85Cyan)
+
+                Surface(
+                    onClick = onGpsClick,
+                    color = Mark85Glass,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, gpsAccent.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("top_gps_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (gpsState.status == GpsLockStatus.LOCKED) Icons.Filled.GpsFixed else Icons.Filled.GpsOff,
+                            contentDescription = "GPS status",
+                            tint = gpsAccent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = gpsLabel,
+                            style = hudMonoStyle(9.5f),
+                            color = gpsAccent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    color = Mark85Glass,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Mark85Cyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("top_compass_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Explore,
+                            contentDescription = "Compass heading",
+                            tint = if (compassState.isAvailable) Mark85Cyan else TextSecondary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = compassState.formattedShort(),
+                            style = hudMonoStyle(9.5f),
+                            color = if (compassState.isAvailable) TextPrimary else TextSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                if (batteryPercent != null) {
+                    HudStatusBadge(
+                        text = "BAT $batteryPercent%",
+                        accent = if (batteryPercent <= 15) AlertCrimson else NeonMint
+                    )
+                }
+
+                HudStatusBadge(
+                    text = when {
+                        isRecording -> "REC ${recordingSec}s"
+                        isCameraActive -> "CAM LIVE"
+                        else -> "CAM IDLE"
+                    },
+                    accent = if (isRecording) AlertCrimson else if (isCameraActive) NeonMint else TextSecondary
+                )
+
+                HudStatusBadge(
+                    text = aiLabel,
+                    accent = aiAccent,
+                    onClick = onOpenCalibration,
+                    testTag = "top_ai_chip"
+                )
+            }
         }
 
-        // Row 2: Compact Mark 85 Mode Switch + Settings gear icon (kept extra slim in landscape)
+        // Row 2: Compact Mark 85 Mode Switch + Orientation Lock (AUTO/PORT/LAND) + Settings gear
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -298,6 +329,43 @@ fun Mark85TopPanel(
                             }
                         }
                     }
+                }
+            }
+
+            Surface(
+                onClick = onCycleOrientationLock,
+                color = Mark85Glass,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (orientationLockMode == OrientationLockMode.AUTO) Mark85BorderCyan.copy(alpha = 0.55f) else Mark85OrangeBright
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("orientation_lock_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = when (orientationLockMode) {
+                            OrientationLockMode.AUTO -> Icons.Filled.ScreenRotation
+                            OrientationLockMode.PORTRAIT -> Icons.Filled.ScreenLockPortrait
+                            OrientationLockMode.LANDSCAPE -> Icons.Filled.ScreenLockLandscape
+                        },
+                        contentDescription = "Cycle orientation lock mode",
+                        tint = if (orientationLockMode == OrientationLockMode.AUTO) Mark85Cyan else Mark85OrangeBright,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = orientationLockMode.shortLabel,
+                        style = hudMonoStyle(9f),
+                        color = if (orientationLockMode == OrientationLockMode.AUTO) Mark85Cyan else Mark85OrangeBright,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
@@ -498,11 +566,11 @@ fun Mark85RightPanel(
     }
 
     val telemetryById = remember(telemetries) { telemetries.associateBy { it.trackId } }
-    val vehicleTracks = remember(tracks) { tracks.filter { it.category.isVehicle } }
-    val activeTrack = remember(vehicleTracks, selectedTrackId) {
-        vehicleTracks.firstOrNull { it.trackId == selectedTrackId }
-            ?: vehicleTracks.minByOrNull { telemetryById[it.trackId]?.estimatedDistanceMeters ?: Float.MAX_VALUE }
-            ?: vehicleTracks.maxByOrNull { it.confidence }
+    val displayNumbers = remember(tracks) { TrackingLineHelper.assignDisplayNumbers(tracks.map { it.trackId }) }
+    val activeTrack = remember(tracks, selectedTrackId) {
+        tracks.firstOrNull { it.trackId == selectedTrackId }
+            ?: tracks.minByOrNull { telemetryById[it.trackId]?.estimatedDistanceMeters ?: Float.MAX_VALUE }
+            ?: tracks.maxByOrNull { it.confidence }
     }
     val activeTel = activeTrack?.let { telemetryById[it.trackId] }
     val borderColor = if (activeTrack != null) Mark85BorderOrange else Mark85BorderCyan.copy(alpha = 0.55f)
@@ -533,9 +601,9 @@ fun Mark85RightPanel(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (vehicleTracks.isEmpty()) "TARGET" else "TGT (${vehicleTracks.size})",
+                    text = if (tracks.isEmpty()) "TARGET" else "TGT (${tracks.size})",
                     style = hudMonoStyle(9.5f),
-                    color = if (vehicleTracks.isEmpty()) Mark85Cyan else Mark85OrangeBright
+                    color = if (tracks.isEmpty()) Mark85Cyan else Mark85OrangeBright
                 )
             }
             Box(
@@ -579,9 +647,11 @@ fun Mark85RightPanel(
                     MotionDirection.STATIONARY -> "STATIC"
                     MotionDirection.UNKNOWN -> "--"
                 }
+                val num = displayNumbers[activeTrack.trackId] ?: activeTrack.trackId
+                val shortLabel = TrackingLineHelper.formatNumberedLabel(num, activeTrack.label, activeTrack.category)
 
                 Text(
-                    text = "ID #${activeTrack.trackId}",
+                    text = shortLabel,
                     style = hudMonoStyle(9.5f),
                     color = Mark85OrangeBright,
                     maxLines = 1,
@@ -611,6 +681,11 @@ fun Mark85BottomPanel(
     liveSpeedText: String,
     speedSourceLabel: String,
     showOptics: Boolean,
+    nightVisionState: NightVisionState = NightVisionState(),
+    torchEnabled: Boolean = false,
+    hasFlashUnit: Boolean = false,
+    onToggleNightVision: () -> Unit = {},
+    onToggleTorch: () -> Unit = {},
     onToggleHindiVoice: () -> Unit,
     onMicClick: () -> Unit,
     onCapture: () -> Unit,
@@ -825,31 +900,88 @@ fun Mark85BottomPanel(
             }
         }
 
-        // Secondary compact icons row
+        // Secondary compact action bar: Night Vision ON/OFF (software), Torch, Gallery, Optics, Rec, Switch Cam
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onOpenGallery, modifier = Modifier.testTag("gallery_button")) {
-                Icon(Icons.Filled.PhotoLibrary, contentDescription = "Open gallery", tint = TextSecondary)
+            Surface(
+                onClick = onToggleNightVision,
+                color = if (nightVisionState.enabled) NeonMint.copy(alpha = 0.20f) else Mark85Glass,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        nightVisionState.enabled -> NeonMint
+                        nightVisionState.isLowLightDetected -> Mark85OrangeBright
+                        else -> Mark85BorderCyan.copy(alpha = 0.45f)
+                    }
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("night_vision_toggle_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NightlightRound,
+                        contentDescription = "Toggle software night vision",
+                        tint = if (nightVisionState.enabled) NeonMint else if (nightVisionState.isLowLightDetected) Mark85OrangeBright else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (nightVisionState.enabled) "NV: ON" else "NV: OFF",
+                        style = hudMonoStyle(9.2f),
+                        color = if (nightVisionState.enabled) NeonMint else if (nightVisionState.isLowLightDetected) Mark85OrangeBright else TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
-            IconButton(onClick = onToggleOptics, modifier = Modifier.testTag("optics_button")) {
-                Icon(
-                    Icons.Filled.Tune,
-                    contentDescription = "Optics zoom and exposure",
-                    tint = if (showOptics) Mark85Cyan else TextSecondary
-                )
-            }
-            IconButton(onClick = onRecordToggle, modifier = Modifier.testTag("record_video_button")) {
-                Icon(
-                    if (isRecording) Icons.Filled.Stop else Icons.Filled.Videocam,
-                    contentDescription = if (isRecording) "Stop recording" else "Start video recording",
-                    tint = if (isRecording) AlertCrimson else TextSecondary
-                )
-            }
-            IconButton(onClick = onSwitchCamera, modifier = Modifier.testTag("switch_camera_button")) {
-                Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch camera", tint = Mark85Cyan)
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onToggleTorch,
+                    modifier = Modifier.testTag("torch_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (torchEnabled) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                        contentDescription = if (hasFlashUnit) "Toggle flashlight" else "Flashlight unavailable on this lens",
+                        tint = when {
+                            !hasFlashUnit -> TextSecondary.copy(alpha = 0.45f)
+                            torchEnabled -> Mark85OrangeBright
+                            else -> TextSecondary
+                        }
+                    )
+                }
+                IconButton(onClick = onOpenGallery, modifier = Modifier.testTag("gallery_button")) {
+                    Icon(Icons.Filled.PhotoLibrary, contentDescription = "Open gallery", tint = TextSecondary)
+                }
+                IconButton(onClick = onToggleOptics, modifier = Modifier.testTag("optics_button")) {
+                    Icon(
+                        Icons.Filled.Tune,
+                        contentDescription = "Optics zoom and exposure",
+                        tint = if (showOptics) Mark85Cyan else TextSecondary
+                    )
+                }
+                IconButton(onClick = onRecordToggle, modifier = Modifier.testTag("record_video_button")) {
+                    Icon(
+                        if (isRecording) Icons.Filled.Stop else Icons.Filled.Videocam,
+                        contentDescription = if (isRecording) "Stop recording" else "Start video recording",
+                        tint = if (isRecording) AlertCrimson else TextSecondary
+                    )
+                }
+                IconButton(onClick = onSwitchCamera, modifier = Modifier.testTag("switch_camera_button")) {
+                    Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch camera", tint = Mark85Cyan)
+                }
             }
         }
     }
@@ -910,54 +1042,161 @@ private fun TelemetryRow(label: String, value: String, valueColor: Color) {
 }
 
 @Composable
+fun SelectedTargetCard(
+    track: TrackedObject,
+    displayNumber: Int,
+    telemetry: VehicleTelemetry?,
+    isCalibrated: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = trackingLineColor(track.category, track.label)
+    val label = TrackingLineHelper.formatNumberedLabel(displayNumber, track.label, track.category)
+    val confPct = "${(track.confidence * 100f).toInt()}%"
+    val distStr = telemetry?.estimatedDistanceMeters?.let {
+        if (it < 10f) "${String.format(Locale.US, "%.1f", it)} m" else "${it.toInt()} m"
+    } ?: "-- m"
+    val spdStr = if (telemetry != null && telemetry.isSpeedAvailable && telemetry.estimatedSpeedKmh != null) {
+        "${telemetry.estimatedSpeedKmh.toInt()} km/h"
+    } else {
+        "-- km/h"
+    }
+    val dirStr = when (telemetry?.motionDirection ?: MotionDirection.UNKNOWN) {
+        MotionDirection.APPROACHING -> "APPROACHING"
+        MotionDirection.DEPARTING -> "DEPARTING"
+        MotionDirection.MOVING_LEFT -> "MOVING LEFT"
+        MotionDirection.MOVING_RIGHT -> "MOVING RIGHT"
+        MotionDirection.STATIONARY -> "STATIONARY"
+        MotionDirection.UNKNOWN -> "--"
+    }
+
+    Surface(
+        color = Mark85Glass.copy(alpha = 0.90f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.3.dp, accent),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("selected_target_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .background(accent, CircleShape)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "$label  •  CONF $confPct",
+                    style = hudMonoStyle(10.5f),
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "DIST $distStr${if (!isCalibrated) " (EST)" else ""}  •  DIR $dirStr  •  REL SPD $spdStr",
+                    style = hudMonoStyle(8.8f),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dismiss_target_card_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Close target details",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun RoadSpeedLimitBadge(
     speedLimitState: SpeedLimitState,
     modifier: Modifier = Modifier
 ) {
     if (speedLimitState.isKnown && speedLimitState.limitKmh != null) {
         Surface(
-            color = Color.White,
-            shape = CircleShape,
-            border = BorderStroke(3.dp, AlertCrimson),
-            modifier = modifier
-                .size(38.dp)
-                .testTag("speed_limit_sign_badge")
+            color = Mark85Glass.copy(alpha = 0.90f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.4.dp, AlertCrimson),
+            modifier = modifier.testTag("speed_limit_sign_badge")
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "${speedLimitState.limitKmh}",
-                    style = hudMonoStyle(12.5f),
-                    color = Color.Black,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "KM/H",
-                    style = hudMonoStyle(5.5f),
-                    color = Color.Black,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Surface(
+                    color = Color.White,
+                    shape = CircleShape,
+                    border = BorderStroke(3.dp, AlertCrimson),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "${speedLimitState.limitKmh}",
+                            style = hudMonoStyle(12f),
+                            color = Color.Black,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = "SPEED LIMIT",
+                        style = hudMonoStyle(7.2f),
+                        color = TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "${speedLimitState.limitKmh} km/h",
+                        style = hudMonoStyle(10.5f),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     } else {
         Surface(
             color = Mark85Glass,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, TextSecondary.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, Mark85BorderCyan.copy(alpha = 0.45f)),
             modifier = modifier.testTag("speed_limit_unknown_badge")
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.Start
             ) {
                 Text(
-                    text = "SPEED LIMIT UNKNOWN",
-                    style = hudMonoStyle(8.5f),
+                    text = "SPEED LIMIT",
+                    style = hudMonoStyle(7.2f),
                     color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "UNKNOWN",
+                    style = hudMonoStyle(9.5f),
+                    color = Mark85OrangeBright,
                     maxLines = 1,
                     softWrap = false
                 )

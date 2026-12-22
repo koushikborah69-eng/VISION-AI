@@ -252,5 +252,37 @@ class VoiceAlertQueue {
     companion object {
         const val SAME_TRACK_REALERT_MS = 25_000L
         const val APPROACH_REALERT_METERS = 5.0f
+
+        fun formatSpeedLimitAlert(limitKmh: Int): String {
+            return "सर, गति सीमा $limitKmh किलोमीटर प्रति घंटा है।"
+        }
+
+        fun formatLowLightSuggestion(): String {
+            return "सर, कम रोशनी का वातावरण है। नाइट विज़न उपलब्ध है।"
+        }
+
+        fun formatDetectionGreeting(category: ObjectCategory, rawLabel: String, count: Int, approaching: Boolean): String {
+            if (count <= 0) return ""
+            val noun = DetectionVerifier.hindiNounForLabel(category, rawLabel)
+            if (count == 1) {
+                return if (approaching) {
+                    "सर, सामने एक $noun आ रहा है।"
+                } else {
+                    "सर, सामने एक $noun डिटेक्ट हुआ है।"
+                }
+            }
+            val countWord = when (count) {
+                2 -> "दो"
+                3 -> "तीन"
+                4 -> "चार"
+                5 -> "पाँच"
+                else -> count.toString()
+            }
+            return if (approaching) {
+                "सर, सामने $countWord ${category.hindiPlural} आ रही हैं।"
+            } else {
+                "सर, सामने $countWord ${category.hindiPlural} डिटेक्ट हुई हैं।"
+            }
+        }
     }
 }

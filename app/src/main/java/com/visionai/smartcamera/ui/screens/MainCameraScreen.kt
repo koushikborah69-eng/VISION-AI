@@ -1,8 +1,10 @@
 package com.visionai.smartcamera.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.net.Uri
@@ -38,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -60,6 +63,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +84,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import com.visionai.smartcamera.domain.logic.CoordinateMapper
+import com.visionai.smartcamera.domain.logic.OrientationLockMode
+import com.visionai.smartcamera.domain.logic.TrackingLineHelper
 import com.visionai.smartcamera.domain.model.HazardSeverity
 import com.visionai.smartcamera.domain.model.HudMode
 import com.visionai.smartcamera.domain.model.ModelStatus
@@ -91,6 +98,7 @@ import com.visionai.smartcamera.ui.components.Mark85LeftPanel
 import com.visionai.smartcamera.ui.components.Mark85RightPanel
 import com.visionai.smartcamera.ui.components.Mark85TopPanel
 import com.visionai.smartcamera.ui.components.MissingModelBanner
+import com.visionai.smartcamera.ui.components.SelectedTargetCard
 import com.visionai.smartcamera.ui.components.SpeedCalibrationDialog
 import com.visionai.smartcamera.ui.theme.AlertCrimson
 import com.visionai.smartcamera.ui.theme.DeepNavy
@@ -219,7 +227,19 @@ fun MainCameraScreen(
     val lastInferenceMs by viewModel.lastInferenceMs.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val speedLimitState by viewModel.speedLimitState.collectAsStateWithLifecycle()
+    val nightVisionState by viewModel.nightVisionState.collectAsStateWithLifecycle()
+    val orientationLockMode by viewModel.orientationLockMode.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
+
+    // Apply manual orientation lock (AUTO / PORT / LAND) cleanly without restarting CameraX.
+    LaunchedEffect(orientationLockMode) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        activity.requestedOrientation = when (orientationLockMode) {
+            OrientationLockMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            OrientationLockMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            OrientationLockMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
 
     // Keep CameraX target rotation and compass heading synced across Portrait <-> Landscape
     // without recreating the Activity or restarting the camera preview.
@@ -263,6 +283,16 @@ fun MainCameraScreen(
     var leftPanelExpanded by remember { mutableStateOf(true) }
     var rightPanelExpanded by remember { mutableStateOf(true) }
     var selectedTrackId by remember { mutableStateOf<Int?>(null) }
+    val latestTracks by rememberUpdatedState(trackedObjects)
+    val latestFrameSize by rememberUpdatedState(analysisFrameSize)
+
+    // Auto-clear selected target card when the tracked object leaves the scene.
+    LaunchedEffect(trackedObjects, selectedTrackId) {
+        val sel = selectedTrackId
+        if (sel != null && trackedObjects.none { it.trackId == sel }) {
+            selectedTrackId = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.navCommands.collect { cmd ->
@@ -333,12 +363,39 @@ fun MainCameraScreen(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        viewModel.tapToFocus(offset.x, offset.y)
+                        val vw = size.width.toFloat()
+                        val vh = size.height.toFloat()
+                        val (fw, fh) = latestFrameSize
+                        val hit = latestTracks.mapNotNull { track ->
+                            val mapped = CoordinateMapper.mapFillCenterBox(
+                                box = track.boundingBox,
+                                frameWidth = fw,
+                                frameHeight = fh,
+                                viewWidth = vw,
+                                viewHeight = vh,
+                                mirrorHorizontally = false
+                            )
+                            if (mapped.isVisible &&
+                                offset.x in mapped.left..mapped.right &&
+                                offset.y in mapped.top..mapped.bottom
+                            ) {
+                                track to (mapped.width * mapped.height)
+                            } else {
+                                null
+                            }
+                        }.minByOrNull { it.second }?.first
+
+                        if (hit != null) {
+                            selectedTrackId = if (selectedTrackId == hit.trackId) null else hit.trackId
+                        } else {
+                            selectedTrackId = null
+                            viewModel.tapToFocus(offset.x, offset.y)
+                        }
                     }
                 }
         )
 
-        // Iron Man Mark 85 Holographic Target & Arc-Reactor Scanning Overlay
+        // Iron Man Mark 85 Ultimate Holographic Target & Arc-Reactor Radar Overlay
         HolographicScannerOverlay(
             tracks = trackedObjects,
             isScanning = isScanning,
@@ -359,7 +416,8 @@ fun MainCameraScreen(
             selectedTrackId = selectedTrackId,
             minCertaintyForLabel = appSettings.confidenceThreshold,
             activeSpeedLimitKmh = speedLimitState.limitKmh,
-            trackingOriginBottomInsetPx = bottomHudHeightPx.toFloat()
+            trackingOriginBottomInsetPx = bottomHudHeightPx.toFloat(),
+            nightVisionEnabled = nightVisionState.enabled
         )
 
         // 1. TOP PANEL: Time • GPS • Compass • Camera • AI • Speed Limit • Mode Switch • Settings
@@ -425,8 +483,50 @@ fun MainCameraScreen(
                 onOpenSettings = onOpenSettings,
                 onOpenCalibration = { showCalibrationDialog = true },
                 speedLimitState = speedLimitState,
+                orientationLockMode = orientationLockMode,
+                batteryPercent = deviceHealth.batteryPercent,
+                nightVisionEnabled = nightVisionState.enabled,
+                onCycleOrientationLock = { viewModel.cycleOrientationLock() },
                 isLandscape = isLandscape
             )
+
+            // Auto low-light Night Vision suggestion pill (honest software enhancement, clickable)
+            AnimatedVisibility(visible = nightVisionState.showSuggestion) {
+                Surface(
+                    onClick = { viewModel.toggleNightVision() },
+                    color = Mark85Glass.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.2.dp, Mark85OrangeBright),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("low_light_nv_suggestion_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NightlightRound,
+                            contentDescription = "Low light night vision suggestion",
+                            tint = Mark85OrangeBright,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "LOW LIGHT • ENABLE NIGHT VISION (SW)",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.5.sp
+                            ),
+                            color = Mark85OrangeBright,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             AnimatedVisibility(visible = overspeedHazard != null) {
                 overspeedHazard?.let { hazard ->
@@ -527,11 +627,10 @@ fun MainCameraScreen(
                     isCalibrated = calibration.isCalibrated,
                     expanded = rightPanelExpanded,
                     onCycleTarget = {
-                        val vehicleTracks = trackedObjects.filter { it.category.isVehicle }
-                        if (vehicleTracks.isNotEmpty()) {
-                            val idx = vehicleTracks.indexOfFirst { it.trackId == selectedTrackId }
-                            val nextIdx = (idx + 1) % vehicleTracks.size
-                            selectedTrackId = vehicleTracks[nextIdx].trackId
+                        if (trackedObjects.isNotEmpty()) {
+                            val idx = trackedObjects.indexOfFirst { it.trackId == selectedTrackId }
+                            val nextIdx = (idx + 1) % trackedObjects.size
+                            selectedTrackId = trackedObjects[nextIdx].trackId
                         } else {
                             selectedTrackId = null
                         }
@@ -561,6 +660,23 @@ fun MainCameraScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
         ) {
+            // Selected object detail card (shown ONLY when user taps/selects a tracked object)
+            val selectedTrack = selectedTrackId?.let { id -> trackedObjects.firstOrNull { it.trackId == id } }
+            AnimatedVisibility(visible = selectedTrack != null) {
+                selectedTrack?.let { track ->
+                    val displayNumbers = TrackingLineHelper.assignDisplayNumbers(trackedObjects.map { it.trackId })
+                    val num = displayNumbers[track.trackId] ?: track.trackId
+                    val tel = telemetries.firstOrNull { it.trackId == track.trackId }
+                    SelectedTargetCard(
+                        track = track,
+                        displayNumber = num,
+                        telemetry = tel,
+                        isCalibrated = calibration.isCalibrated,
+                        onDismiss = { selectedTrackId = null }
+                    )
+                }
+            }
+
             // Mode-adaptive compact summary strip
             when (activeHudMode) {
                 HudMode.DASHBOARD -> {
@@ -783,6 +899,11 @@ fun MainCameraScreen(
                 liveSpeedText = gpsSpeedText,
                 speedSourceLabel = speedSourceLabel,
                 showOptics = showOpticsControls,
+                nightVisionState = nightVisionState,
+                torchEnabled = cameraState.torchEnabled,
+                hasFlashUnit = cameraState.hasFlashUnit,
+                onToggleNightVision = { viewModel.toggleNightVision() },
+                onToggleTorch = { viewModel.toggleTorch() },
                 onToggleHindiVoice = { viewModel.toggleHindiVoice() },
                 onMicClick = {
                     if (!hasMicPermission) {

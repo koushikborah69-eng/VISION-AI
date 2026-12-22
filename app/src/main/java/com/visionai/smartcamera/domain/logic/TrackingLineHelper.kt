@@ -124,4 +124,71 @@ object TrackingLineHelper {
             colorKey = resolveColorKey(category, rawLabel)
         )
     }
+
+    /**
+     * Computes a dedicated neon line from the EXACT central HUD scanning reticle
+     * directly to the EXACT center of the specified tracked object's bounding box.
+     * Every visible object receives its own independent line (5 objects -> 5 lines,
+     * 10 objects -> 10 lines; never shared, never decorative).
+     */
+    fun computeReticleToObjectCenterLink(
+        trackId: Int,
+        category: ObjectCategory,
+        rawLabel: String,
+        mappedBox: ViewBox,
+        reticleCenterX: Float,
+        reticleCenterY: Float,
+        viewWidth: Float,
+        viewHeight: Float
+    ): TrackingLineEndpoints? {
+        if (!mappedBox.isVisible || viewWidth <= 0f || viewHeight <= 0f) return null
+        val targetX = ((mappedBox.left + mappedBox.right) * 0.5f).coerceIn(0f, viewWidth)
+        val targetY = ((mappedBox.top + mappedBox.bottom) * 0.5f).coerceIn(0f, viewHeight)
+        return TrackingLineEndpoints(
+            trackId = trackId,
+            originX = reticleCenterX.coerceIn(0f, viewWidth),
+            originY = reticleCenterY.coerceIn(0f, viewHeight),
+            targetX = targetX,
+            targetY = targetY,
+            colorKey = resolveColorKey(category, rawLabel)
+        )
+    }
+
+    /**
+     * Assigns clean sequential display numbers (1, 2, 3, ...) ordered by stable trackId
+     * so each object keeps a consistent numbered label (e.g. "1 CAR", "2 BIKE", "3 PERSON")
+     * while present on screen.
+     */
+    fun assignDisplayNumbers(trackIds: List<Int>): Map<Int, Int> {
+        return trackIds.distinct().sorted().mapIndexed { index, trackId ->
+            trackId to (index + 1)
+        }.toMap()
+    }
+
+    /**
+     * Formats a concise, numbered Mark 85 object name beside a bounding box:
+     * e.g. "1 CAR", "2 CAR", "3 BIKE", "4 TRUCK", "5 PERSON", "6 BUS".
+     * Keeps all supported COCO classes visible and avoids fabricated labels.
+     */
+    fun formatNumberedLabel(
+        displayNumber: Int,
+        rawLabel: String,
+        category: ObjectCategory
+    ): String {
+        val cleaned = rawLabel.trim().lowercase()
+        val shortName = when {
+            cleaned.isEmpty() || cleaned == "unknown" || cleaned == "???" -> "OBJECT"
+            cleaned == "motorcycle" || cleaned == "motorbike" || cleaned == "bicycle" || cleaned == "bike" || cleaned == "scooter" -> "BIKE"
+            cleaned == "traffic light" -> "LIGHT"
+            cleaned == "stop sign" -> "STOP SIGN"
+            cleaned == "fire hydrant" -> "HYDRANT"
+            cleaned == "parking meter" -> "METER"
+            cleaned == "pedestrian" || cleaned == "human" || cleaned == "person" -> "PERSON"
+            category == ObjectCategory.CAR -> "CAR"
+            category == ObjectCategory.BUS -> "BUS"
+            category == ObjectCategory.TRUCK -> if ("van" in cleaned) "VAN" else "TRUCK"
+            else -> cleaned.uppercase()
+        }
+        return "$displayNumber $shortName"
+    }
 }

@@ -42,7 +42,10 @@ import com.visionai.smartcamera.domain.logic.LongRangeRoiMerger
 import com.visionai.smartcamera.domain.logic.MemoryEventRecorder
 import com.visionai.smartcamera.domain.logic.MemoryQueryEngine
 import com.visionai.smartcamera.domain.logic.MemoryQueryResult
+import com.visionai.smartcamera.domain.logic.NightVisionEngine
+import com.visionai.smartcamera.domain.logic.NightVisionState
 import com.visionai.smartcamera.domain.logic.ObjectTracker
+import com.visionai.smartcamera.domain.logic.OrientationLockMode
 import com.visionai.smartcamera.domain.logic.PerClassCooldowns
 import com.visionai.smartcamera.domain.logic.SceneUnderstandingEngine
 import com.visionai.smartcamera.domain.logic.SpeedLimitSignDetector
@@ -199,6 +202,16 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _speedLimitState = MutableStateFlow(SpeedLimitState())
     val speedLimitState: StateFlow<SpeedLimitState> = _speedLimitState.asStateFlow()
+    private var lastAnnouncedSpeedLimitKmh: Int? = null
+
+    private val _nightVisionState = MutableStateFlow(NightVisionState())
+    val nightVisionState: StateFlow<NightVisionState> = _nightVisionState.asStateFlow()
+    private var savedExposureBeforeNightVision: Int = 0
+    @Volatile
+    private var lastLowLightSuggestedMs: Long = 0L
+
+    private val _orientationLockMode = MutableStateFlow(OrientationLockMode.AUTO)
+    val orientationLockMode: StateFlow<OrientationLockMode> = _orientationLockMode.asStateFlow()
 
     private val _modelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NotInstalled)
     val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
@@ -462,6 +475,37 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
 
         val settings = appSettings.value
         val motionMetrics = sampleSceneConditions(bitmap, timestampMs)
+        val nvEnabled = _nightVisionState.value.enabled
+        val nvBoost = if (nvEnabled) {
+            NightVisionEngine.recommendedExposureIndex(cameraState.value.exposureRange, motionMetrics.isLowLight)
+        } else {
+            0
+        }
+        _nightVisionState.value = NightVisionEngine.buildState(
+            enabled = nvEnabled,
+            meanLuminance = motionMetrics.meanLuminance,
+            isLowLight = motionMetrics.isLowLight,
+            exposureBoostApplied = nvBoost
+        )
+        if (NightVisionEngine.shouldSuggestLowLight(
+                isLowLight = motionMetrics.isLowLight,
+                nightVisionEnabled = nvEnabled,
+                nowMs = timestampMs,
+                lastSuggestedMs = lastLowLightSuggestedMs
+            )
+        ) {
+            lastLowLightSuggestedMs = timestampMs
+            val vs = voiceSettings.value
+            if (vs.ttsEnabled) {
+                voiceAssistant.speakAlert(
+                    text = VoiceAlertQueue.formatLowLightSuggestion(),
+                    priority = AlertPriority.NORMAL_SCENE,
+                    speechRate = vs.speechRate,
+                    preferHindi = vs.preferHindiLanguage
+                )
+            }
+        }
+
         val rawFloor = (settings.confidenceThreshold - DetectionVerifier.POSSIBLE_FLOOR_MARGIN)
             .coerceAtLeast(0.45f)
         val earlyFloor = (settings.confidenceThreshold - 0.12f).coerceAtLeast(0.50f)
@@ -471,7 +515,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             earlyVehicleThreshold = earlyFloor,
             maxDetections = settings.maxDetections,
             timestampMs = timestampMs,
-            enhanceContrast = motionMetrics.isLowLight
+            enhanceContrast = motionMetrics.isLowLight && !nvEnabled,
+            nightVisionEnabled = nvEnabled
         )
         var combinedDetections = fullResult.detections
         var totalInferenceMs = fullResult.inferenceTimeMs
@@ -493,7 +538,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         earlyVehicleThreshold = roiThr,
                         maxDetections = settings.maxDetections,
                         timestampMs = timestampMs,
-                        enhanceContrast = true
+                        enhanceContrast = !nvEnabled,
+                        nightVisionEnabled = nvEnabled
                     )
                     totalInferenceMs += roiRes.inferenceTimeMs
                     if (roiRes.errorMessage == null) {
@@ -887,10 +933,6 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         cameraManager.cycleFlashMode()
     }
 
-    fun toggleTorch() {
-        cameraManager.toggleTorch()
-    }
-
     fun setZoom(ratio: Float) {
         cameraManager.setZoomRatio(ratio)
     }
@@ -1065,11 +1107,13 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     hasRedSignBorderByIndex = redBorders,
                     trafficSignBoxes = signBoxes
                 )
-                _speedLimitState.value = SpeedLimitSignDetector.mergeWithPrevious(
+                val merged = SpeedLimitSignDetector.mergeWithPrevious(
                     previous = _speedLimitState.value,
                     detected = detected,
                     nowMs = result.timestampMs
                 )
+                _speedLimitState.value = merged
+                maybeAnnounceSpeedLimit(merged)
             }
             .onFailure { err ->
                 Log.e(TAG, "OCR error", err)
@@ -1093,15 +1137,84 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     hasRedSignBorderByIndex = redBorders,
                     trafficSignBoxes = signBoxes
                 )
-                _speedLimitState.value = SpeedLimitSignDetector.mergeWithPrevious(
+                val merged = SpeedLimitSignDetector.mergeWithPrevious(
                     previous = _speedLimitState.value,
                     detected = detected,
                     nowMs = timestampMs
                 )
+                _speedLimitState.value = merged
+                maybeAnnounceSpeedLimit(merged)
             }
             .onFailure { err ->
                 Log.d(TAG, "Speed-limit scan skipped: ${err.localizedMessage}")
             }
+    }
+
+    private fun maybeAnnounceSpeedLimit(state: SpeedLimitState) {
+        val limit = state.limitKmh
+        if (limit == null) {
+            lastAnnouncedSpeedLimitKmh = null
+            return
+        }
+        if (limit == lastAnnouncedSpeedLimitKmh) return
+        lastAnnouncedSpeedLimitKmh = limit
+        val vs = voiceSettings.value
+        if (vs.ttsEnabled) {
+            voiceAssistant.speakAlert(
+                text = VoiceAlertQueue.formatSpeedLimitAlert(limit),
+                priority = AlertPriority.URGENT_ROAD,
+                speechRate = vs.speechRate,
+                preferHindi = vs.preferHindiLanguage
+            )
+        }
+    }
+
+    fun toggleNightVision() {
+        val current = _nightVisionState.value
+        val nextEnabled = !current.enabled
+        val hw = cameraState.value
+        val boostEv = if (nextEnabled) {
+            savedExposureBeforeNightVision = hw.exposureIndex
+            val rec = NightVisionEngine.recommendedExposureIndex(hw.exposureRange, current.isLowLightDetected)
+            if (hw.exposureRange.last > hw.exposureRange.first) {
+                cameraManager.setExposureIndex(rec)
+            }
+            rec
+        } else {
+            if (hw.exposureRange.last > hw.exposureRange.first) {
+                cameraManager.setExposureIndex(savedExposureBeforeNightVision)
+            }
+            0
+        }
+        _nightVisionState.value = NightVisionEngine.buildState(
+            enabled = nextEnabled,
+            meanLuminance = current.meanLuminance,
+            isLowLight = current.isLowLightDetected,
+            exposureBoostApplied = boostEv
+        )
+        _statusToast.value = if (nextEnabled) {
+            "Night Vision ON (software enhancement)"
+        } else {
+            "Night Vision OFF"
+        }
+    }
+
+    fun toggleTorch() {
+        if (!cameraState.value.hasFlashUnit) {
+            _statusToast.value = "Flashlight not available on this camera lens."
+            return
+        }
+        cameraManager.toggleTorch()
+    }
+
+    fun cycleOrientationLock() {
+        val next = when (_orientationLockMode.value) {
+            OrientationLockMode.AUTO -> OrientationLockMode.PORTRAIT
+            OrientationLockMode.PORTRAIT -> OrientationLockMode.LANDSCAPE
+            OrientationLockMode.LANDSCAPE -> OrientationLockMode.AUTO
+        }
+        _orientationLockMode.value = next
+        _statusToast.value = "Orientation: ${next.shortLabel}"
     }
 
     fun updateCameraDisplayRotation(rotation: Int) {

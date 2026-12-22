@@ -78,6 +78,24 @@ class LiteRtObjectDetector {
             )
         }
     }
+    private val nightVisionPaint: Paint by lazy {
+        Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            // Software shadow lift, mild contrast enhancement, and luminance boost (no IR/thermal claims)
+            val contrast = 1.24f
+            val brightness = 24f
+            val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast * 1.06f, 0f, 0f, translate + 6f,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+    }
     private val dstRect = Rect()
     private var activeLabels: List<String> = CocoLabels.EFFICIENTDET_COCO_90_LABELS
     private var activeAcceleratorName: String = "CPU"
@@ -241,7 +259,8 @@ class LiteRtObjectDetector {
         maxDetections: Int,
         timestampMs: Long,
         earlyVehicleThreshold: Float? = null,
-        enhanceContrast: Boolean = false
+        enhanceContrast: Boolean = false,
+        nightVisionEnabled: Boolean = false
     ): InferenceResult = withContext(inferenceDispatcher) {
         val interp = interpreter ?: return@withContext InferenceResult(
             detections = emptyList(),
@@ -265,9 +284,14 @@ class LiteRtObjectDetector {
         }
 
         val startNs = System.nanoTime()
-        val activePaint = if (enhanceContrast) contrastBoostPaint else scalePaint
+        val needsFilter = nightVisionEnabled || enhanceContrast
+        val activePaint = when {
+            nightVisionEnabled -> nightVisionPaint
+            enhanceContrast -> contrastBoostPaint
+            else -> scalePaint
+        }
         val argbBitmap = try {
-            if (!enhanceContrast && bitmap.width == inputWidth && bitmap.height == inputHeight && bitmap.config == Bitmap.Config.ARGB_8888) {
+            if (!needsFilter && bitmap.width == inputWidth && bitmap.height == inputHeight && bitmap.config == Bitmap.Config.ARGB_8888) {
                 bitmap
             } else {
                 val target = reusableScaledBitmap?.takeIf {
