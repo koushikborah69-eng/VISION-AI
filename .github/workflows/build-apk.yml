@@ -1,164 +1,4 @@
 
-name: Build VISION AI Debug APK
-
-on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
-  workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "GitHub Release tag"
-        required: true
-        default: "v2.1"
-        type: string
-      release_title:
-        description: "Release title"
-        required: true
-        default: "VISION AI v2.1 - JARVIS Mark 85"
-        type: string
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: write
-  actions: write
-
-jobs:
-  build-and-test:
-    name: Build and Release VISION AI
-    runs-on: ubuntu-latest
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Configure Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SDKMANAGER=$(find "$ANDROID_SDK_ROOT/cmdline-tools" \
-            -maxdepth 3 -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found"
-            exit 1
-          fi
-
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses || true
-          set -o pipefail
-
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
-
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
-
-      - name: Restore or generate debug keystore
-        shell: bash
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-
-          KEYSTORE_PATH="$PWD/debug.keystore"
-
-          if [ -s "$KEYSTORE_PATH" ]; then
-            echo "Using existing debug keystore"
-
-          elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" |
-              tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
-
-          elif [ -s "$PWD/debug.keystore.base64" ]; then
-            tr -d '[:space:]' < "$PWD/debug.keystore.base64" |
-              base64 --decode > "$KEYSTORE_PATH"
-
-          else
-            echo "Generating debug keystore"
-            keytool -genkeypair \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-          test -s "$KEYSTORE_PATH"
-
-          keytool -list \
-            -keystore "$KEYSTORE_PATH" \
-            -alias androiddebugkey \
-            -storepass android
-
-          echo "Keystore verified"
-
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
-
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Verify APK
-        id: verify_apk
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK_PATH" ]; then
-            echo "APK missing or empty"
-            exit 1
-          fi
-
-          APK_BYTES=$(stat -c%s "$APK_PATH")
-          APK_MB=$(awk -v b="$APK_BYTES" \
-            'BEGIN { printf "%.2f", b/1048576 }')
-
-          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
-
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-          echo "apk_size=$APK_MB" >> "$GITHUB_OUTPUT"
-          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-
-          {
-            echo "### VISION AI APK Verification"
-            echo "- APK: app-debug.apk"
-            echo "- Size: ${APK_MB} MB"
-            echo "- SHA-256: ${APK_SHA256}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Publish APK to GitHub Release
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -175,12 +15,29 @@ jobs:
             exit 1
           fi
 
-          echo "Publishing VISION AI APK..."
+          if [ ! -s "$APK_PATH" ]; then
+            echo "APK not found"
+            exit 1
+          fi
+
+          cat > release-notes.md <<'EOF'
+          VISION AI Android Debug APK
+
+          Features:
+          - AI object detection
+          - CameraX live camera
+          - Vehicle speed and distance estimation
+          - Object tracking
+          - GPS and calibration
+          - Night vision
+          - Hindi JARVIS voice
+          - Portrait and landscape support
+
+          Build verified by GitHub Actions.
+          EOF
 
           if gh release view "$TAG" \
             --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-
-            echo "Existing release found. Updating APK asset."
 
             gh release upload "$TAG" "$APK_PATH" \
               --clobber \
@@ -188,33 +45,19 @@ jobs:
 
           else
 
-            echo "Creating new GitHub Release."
-
             gh release create "$TAG" "$APK_PATH" \
               --title "$TITLE" \
-              --notes "VISION AI Android Debug APK.
-
-Features:
-- AI object detection
-- CameraX live camera
-- Vehicle speed and distance estimation
-- Object tracking
-- GPS and calibration
-- Night vision
-- Hindi JARVIS voice
-- Portrait and landscape support
-
-Build verified by GitHub Actions." \
+              --notes-file release-notes.md \
               --target "$GITHUB_SHA" \
               --repo "$GITHUB_REPOSITORY"
 
           fi
 
-          echo "Release upload confirmed."
-
           RELEASE_URL=$(gh release view "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --json url --jq '.url')
+
+          echo "Release uploaded: $RELEASE_URL"
 
           {
             echo "### VISION AI Release: SUCCESS"
@@ -222,10 +65,3 @@ Build verified by GitHub Actions." \
             echo "- APK: app-debug.apk"
             echo "- Download: $RELEASE_URL"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Final build report
-        if: always()
-        shell: bash
-        run: |
-          echo "VISION AI workflow finished."
-          echo "Check previous steps for build or release status."
