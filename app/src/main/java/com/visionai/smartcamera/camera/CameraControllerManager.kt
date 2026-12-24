@@ -5,14 +5,20 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.media.CamcorderProfile
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
-import android.view.MotionEvent
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -23,6 +29,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -58,6 +65,7 @@ data class CameraHardwareState(
     val exposureRange: IntRange = 0..0,
     val isRecording: Boolean = false,
     val recordingDurationSec: Long = 0L,
+    val videoSupported: Boolean = true,
     val analysisFramesReceived: Long = 0L,
     val analysisFrameWidth: Int = 0,
     val analysisFrameHeight: Int = 0,
@@ -161,10 +169,28 @@ class CameraControllerManager(
                     .setFlashMode(_hardwareState.value.flashMode)
                     .build()
 
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(Quality.HD))
-                    .build()
-                val vidCapture = VideoCapture.withOutput(recorder)
+                val targetCameraInfo = runCatching {
+                    selector.filter(provider.availableCameraInfos).firstOrNull()
+                }.getOrNull()
+                val supportedQualities = targetCameraInfo?.let { resolveSupportedVideoQualities(it) }.orEmpty()
+                val vidCapture = if (supportedQualities.isNotEmpty()) {
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.fromOrderedList(
+                                supportedQualities,
+                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                            )
+                        )
+                        .build()
+                    VideoCapture.withOutput(recorder)
+                } else {
+                    Log.i(
+                        TAG,
+                        "No usable video EncoderProfiles reported for lens back=$useBackCamera; " +
+                            "binding preview, capture, and AI analysis without VideoCapture."
+                    )
+                    null
+                }
 
                 val analysisResolution = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(sharedAspectRatio)
@@ -189,20 +215,30 @@ class CameraControllerManager(
                     }
 
                 provider.unbindAll()
-                var videoSupported = true
-                val boundCamera = try {
-                    provider.bindToLifecycle(
-                        lifecycleOwner,
-                        selector,
-                        preview,
-                        imgCapture,
-                        vidCapture,
-                        analysis
-                    )
-                } catch (e: IllegalArgumentException) {
-                    Log.w(TAG, "4-usecase bind failed, retrying without VideoCapture so AI ImageAnalysis stays active", e)
-                    videoSupported = false
-                    provider.unbindAll()
+                var videoSupported = vidCapture != null
+                val boundCamera = if (vidCapture != null) {
+                    try {
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            selector,
+                            preview,
+                            imgCapture,
+                            vidCapture,
+                            analysis
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        Log.w(TAG, "4-usecase bind failed, retrying without VideoCapture so AI ImageAnalysis stays active", e)
+                        videoSupported = false
+                        provider.unbindAll()
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            selector,
+                            preview,
+                            imgCapture,
+                            analysis
+                        )
+                    }
+                } else {
                     provider.bindToLifecycle(
                         lifecycleOwner,
                         selector,
@@ -230,7 +266,8 @@ class CameraControllerManager(
                     maxZoomRatio = zoomState?.maxZoomRatio ?: 1f,
                     exposureIndex = camInfo.exposureState.exposureCompensationIndex,
                     exposureRange = expRange.lower..expRange.upper,
-                    errorMessage = if (videoSupported) null else "Video recording disabled on this camera to keep live AI analysis active."
+                    videoSupported = videoSupported,
+                    errorMessage = null
                 )
                 Log.i(
                     TAG,
@@ -382,7 +419,12 @@ class CameraControllerManager(
         }
 
         val capture = videoCapture ?: run {
-            onError("Video capture is not ready.")
+            val message = if (!_hardwareState.value.videoSupported) {
+                "Video recording is unavailable on this camera."
+            } else {
+                "Video capture is not ready."
+            }
+            onError(message)
             return
         }
 
@@ -517,5 +559,81 @@ class CameraControllerManager(
     fun shutdown() {
         unbind()
         runCatching { analysisExecutor.shutdown() }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun resolveSupportedVideoQualities(cameraInfo: CameraInfo): List<Quality> {
+        val cameraId = runCatching { Camera2CameraInfo.from(cameraInfo).cameraId }.getOrNull()
+        if (cameraId == null) {
+            // Non-Camera2 CameraInfo wrapper: fall back to CameraX capability query.
+            return runCatching {
+                Recorder.getVideoCapabilities(cameraInfo).getSupportedQualities(DynamicRange.SDR)
+            }.getOrDefault(emptyList())
+        }
+
+        val probeIds = PREFERRED_CAMCORDER_QUALITIES + listOf(
+            CamcorderProfile.QUALITY_HIGH,
+            CamcorderProfile.QUALITY_LOW
+        )
+        val availableIds = probeIds.filterTo(LinkedHashSet()) { qualityId ->
+            hasUsableVideoProfile(cameraId, qualityId)
+        }
+
+        if (availableIds.isEmpty()) {
+            return emptyList()
+        }
+
+        val mapped = orderSupportedProfileKeys(availableIds).mapNotNull(::mapProfileIdToQuality)
+        if (mapped.isNotEmpty()) {
+            return mapped
+        }
+
+        return if (hasAnyFallbackProfile(availableIds)) {
+            runCatching {
+                Recorder.getVideoCapabilities(cameraInfo).getSupportedQualities(DynamicRange.SDR)
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun hasUsableVideoProfile(cameraId: String, qualityId: Int): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val profiles = CamcorderProfile.getAll(cameraId, qualityId)
+                profiles?.videoProfiles?.any { it != null && it.width > 0 && it.height > 0 } == true
+            }.getOrDefault(false)
+        } else {
+            val numericId = cameraId.toIntOrNull() ?: return false
+            runCatching {
+                CamcorderProfile.hasProfile(numericId, qualityId)
+            }.getOrDefault(false)
+        }
+    }
+
+    companion object {
+        val PREFERRED_CAMCORDER_QUALITIES: List<Int> = listOf(
+            CamcorderProfile.QUALITY_720P,
+            CamcorderProfile.QUALITY_1080P,
+            CamcorderProfile.QUALITY_480P,
+            CamcorderProfile.QUALITY_2160P
+        )
+
+        internal fun orderSupportedProfileKeys(availableProfileIds: Set<Int>): List<Int> {
+            return PREFERRED_CAMCORDER_QUALITIES.filter { it in availableProfileIds }
+        }
+
+        internal fun hasAnyFallbackProfile(availableProfileIds: Set<Int>): Boolean {
+            return CamcorderProfile.QUALITY_HIGH in availableProfileIds ||
+                CamcorderProfile.QUALITY_LOW in availableProfileIds
+        }
+
+        private fun mapProfileIdToQuality(profileId: Int): Quality? = when (profileId) {
+            CamcorderProfile.QUALITY_720P -> Quality.HD
+            CamcorderProfile.QUALITY_1080P -> Quality.FHD
+            CamcorderProfile.QUALITY_480P -> Quality.SD
+            CamcorderProfile.QUALITY_2160P -> Quality.UHD
+            else -> null
+        }
     }
 }

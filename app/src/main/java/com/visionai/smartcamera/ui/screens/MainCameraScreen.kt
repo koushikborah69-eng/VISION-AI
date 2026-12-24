@@ -25,9 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -35,26 +33,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CenterFocusStrong
-import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NightlightRound
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,7 +75,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import com.visionai.smartcamera.domain.logic.CoordinateMapper
 import com.visionai.smartcamera.domain.logic.OrientationLockMode
 import com.visionai.smartcamera.domain.logic.TrackingLineHelper
@@ -93,27 +84,25 @@ import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.sensors.GpsLockStatus
 import com.visionai.smartcamera.ui.components.CameraPermissionRationaleCard
 import com.visionai.smartcamera.ui.components.HolographicScannerOverlay
-import com.visionai.smartcamera.ui.components.Mark85BottomPanel
-import com.visionai.smartcamera.ui.components.Mark85LeftPanel
-import com.visionai.smartcamera.ui.components.Mark85RightPanel
-import com.visionai.smartcamera.ui.components.Mark85TopPanel
+import com.visionai.smartcamera.ui.components.Mark85UltraBottomBar
+import com.visionai.smartcamera.ui.components.Mark85UltraQuickSheet
+import com.visionai.smartcamera.ui.components.Mark85UltraTopBar
 import com.visionai.smartcamera.ui.components.MissingModelBanner
+import com.visionai.smartcamera.ui.components.RoadSpeedLimitBadge
 import com.visionai.smartcamera.ui.components.SelectedTargetCard
 import com.visionai.smartcamera.ui.components.SpeedCalibrationDialog
 import com.visionai.smartcamera.ui.theme.AlertCrimson
-import com.visionai.smartcamera.ui.theme.DeepNavy
 import com.visionai.smartcamera.ui.theme.HazardAmber
 import com.visionai.smartcamera.ui.theme.JetBrainsMonoFontFamily
 import com.visionai.smartcamera.ui.theme.Mark85BorderCyan
 import com.visionai.smartcamera.ui.theme.Mark85Cyan
 import com.visionai.smartcamera.ui.theme.Mark85Glass
 import com.visionai.smartcamera.ui.theme.Mark85OrangeBright
-import com.visionai.smartcamera.ui.theme.NeonMint
 import com.visionai.smartcamera.ui.theme.ObsidianBlack
 import com.visionai.smartcamera.ui.theme.TextPrimary
-import com.visionai.smartcamera.ui.theme.TextSecondary
 import com.visionai.smartcamera.ui.viewmodel.NavigationCommand
 import com.visionai.smartcamera.ui.viewmodel.VisionViewModel
+import kotlinx.coroutines.launch
 
 @Composable
 fun MainCameraScreen(
@@ -144,14 +133,12 @@ fun MainCameraScreen(
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
-    }
+    ) { granted -> hasCameraPermission = granted }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
-    }
+    ) { granted -> hasMicPermission = granted }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
 
@@ -164,16 +151,17 @@ fun MainCameraScreen(
         if (!granted) {
             uiScope.launch {
                 val res = snackbarHostState.showSnackbar(
-                    message = "Location permission required for real GPS speed. Showing -- km/h.",
+                    message = "Location permission required for real GPS speed.",
                     actionLabel = "Settings",
                     duration = SnackbarDuration.Long
                 )
                 if (res == SnackbarResult.ActionPerformed) {
-                    val intent = Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null)
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
                     )
-                    context.startActivity(intent)
                 }
             }
         }
@@ -183,12 +171,10 @@ fun MainCameraScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasCameraPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.CAMERA
+                    context, Manifest.permission.CAMERA
                 ) == PackageManager.PERMISSION_GRANTED
                 hasMicPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
+                    context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 viewModel.refreshLocationPermissionState()
             }
@@ -209,7 +195,6 @@ fun MainCameraScreen(
     val trackedObjects = liveFrame.tracks
     val telemetries = liveFrame.telemetries
     val hazards = liveFrame.hazards
-    val sceneAnalysis by viewModel.sceneAnalysis.collectAsStateWithLifecycle()
     val calibration by viewModel.calibrationConfig.collectAsStateWithLifecycle()
     val horizonState by viewModel.horizonState.collectAsStateWithLifecycle()
     val compassState by viewModel.compassState.collectAsStateWithLifecycle()
@@ -220,7 +205,6 @@ fun MainCameraScreen(
     val voiceSettings by viewModel.voiceSettings.collectAsStateWithLifecycle()
     val activeHudMode by viewModel.activeHudMode.collectAsStateWithLifecycle()
     val ocrResult by viewModel.ocrResult.collectAsStateWithLifecycle()
-    val ocrBusy by viewModel.ocrBusy.collectAsStateWithLifecycle()
     val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
     val analysisFrameSize = liveFrame.frameWidth to liveFrame.frameHeight
     val lastInferenceError by viewModel.lastInferenceError.collectAsStateWithLifecycle()
@@ -241,13 +225,12 @@ fun MainCameraScreen(
         }
     }
 
-    // Keep CameraX target rotation and compass heading synced across Portrait <-> Landscape
-    // without recreating the Activity or restarting the camera preview.
+    // Keep CameraX target rotation and compass heading synced across Portrait <-> Landscape.
     DisposableEffect(context) {
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val readRotation: () -> Int = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                context.display?.rotation ?: AndroidSurface.ROTATION_0
+                runCatching { context.display?.rotation }.getOrNull() ?: AndroidSurface.ROTATION_0
             } else {
                 @Suppress("DEPRECATION")
                 (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
@@ -263,9 +246,7 @@ fun MainCameraScreen(
             }
         }
         displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
-        onDispose {
-            displayManager?.unregisterDisplayListener(listener)
-        }
+        onDispose { displayManager?.unregisterDisplayListener(listener) }
     }
 
     LaunchedEffect(statusToast) {
@@ -276,17 +257,14 @@ fun MainCameraScreen(
     }
 
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-    var showOpticsControls by remember { mutableStateOf(false) }
+    var showQuickSheet by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var topHudHeightPx by remember { mutableIntStateOf(0) }
     var bottomHudHeightPx by remember { mutableIntStateOf(0) }
-    var leftPanelExpanded by remember { mutableStateOf(true) }
-    var rightPanelExpanded by remember { mutableStateOf(true) }
     var selectedTrackId by remember { mutableStateOf<Int?>(null) }
     val latestTracks by rememberUpdatedState(trackedObjects)
     val latestFrameSize by rememberUpdatedState(analysisFrameSize)
 
-    // Auto-clear selected target card when the tracked object leaves the scene.
     LaunchedEffect(trackedObjects, selectedTrackId) {
         val sel = selectedTrackId
         if (sel != null && trackedObjects.none { it.trackId == sel }) {
@@ -309,11 +287,12 @@ fun MainCameraScreen(
         CameraPermissionRationaleCard(
             onRequestPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
             onOpenSystemSettings = {
-                val intent = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null)
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)
+                    )
                 )
-                context.startActivity(intent)
             }
         )
         return
@@ -331,14 +310,8 @@ fun MainCameraScreen(
         if (pv != null) {
             viewModel.bindCamera(lifecycleOwner, pv)
         }
-        onDispose {
-            viewModel.unbindCamera()
-        }
+        onDispose { viewModel.unbindCamera() }
     }
-
-    // Real device GPS speed ONLY — strictly separate from object-relative speed & never fabricated.
-    val gpsSpeedText = gpsState.formattedSpeed()
-    val speedSourceLabel = gpsState.status.shortLabel
 
     BoxWithConstraints(
         modifier = Modifier
@@ -347,17 +320,15 @@ fun MainCameraScreen(
             .testTag("main_camera_screen")
     ) {
         val isLandscape = maxWidth > maxHeight
-        val overspeedHazard = hazards.firstOrNull { it.id.startsWith("overspeed_") }
+        val primaryHazard = hazards.firstOrNull { it.severity == HazardSeverity.CRITICAL } ?: hazards.firstOrNull()
 
-        // Full-Screen Live CameraX Preview
+        // 1. Full-Screen Live CameraX Preview (tap object to inspect, tap empty space to focus)
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
-                }.also { pv ->
-                    previewViewRef = pv
-                }
+                }.also { pv -> previewViewRef = pv }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -380,9 +351,7 @@ fun MainCameraScreen(
                                 offset.y in mapped.top..mapped.bottom
                             ) {
                                 track to (mapped.width * mapped.height)
-                            } else {
-                                null
-                            }
+                            } else null
                         }.minByOrNull { it.second }?.first
 
                         if (hit != null) {
@@ -395,7 +364,8 @@ fun MainCameraScreen(
                 }
         )
 
-        // Iron Man Mark 85 Ultimate Holographic Target & Arc-Reactor Radar Overlay
+        // 2. Clean Mark 85 Ultra Overlay: crossing-free individual tracking lines, boxes,
+        //    minimal #ID labels, and large moving-vehicle KM/H speed readouts.
         HolographicScannerOverlay(
             tracks = trackedObjects,
             isScanning = isScanning,
@@ -420,7 +390,7 @@ fun MainCameraScreen(
             nightVisionEnabled = nightVisionState.enabled
         )
 
-        // 1. TOP PANEL: Time • GPS • Compass • Camera • AI • Speed Limit • Mode Switch • Settings
+        // 3. TOP BAR: single sleek bar (VISION AI • GPS • Battery • 0–50M • AUTO)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -428,48 +398,43 @@ fun MainCameraScreen(
                 .onSizeChanged { topHudHeightPx = it.height }
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(ObsidianBlack.copy(alpha = 0.85f), ObsidianBlack.copy(alpha = 0.25f), Color.Transparent)
+                        colors = listOf(ObsidianBlack.copy(alpha = 0.72f), Color.Transparent)
                     )
                 )
                 .statusBarsPadding()
                 .padding(
-                    horizontal = if (isLandscape) 12.dp else 8.dp,
-                    vertical = if (isLandscape) 3.dp else 6.dp
+                    horizontal = if (isLandscape) 16.dp else 10.dp,
+                    vertical = if (isLandscape) 4.dp else 8.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Mark85TopPanel(
-                activeHudMode = activeHudMode,
+            Mark85UltraTopBar(
                 gpsState = gpsState,
-                compassState = compassState,
-                isCameraActive = previewViewRef != null && hasCameraPermission,
+                batteryPercent = deviceHealth.batteryPercent,
+                isCharging = deviceHealth.isCharging,
+                nightVisionEnabled = nightVisionState.enabled,
+                orientationLockMode = orientationLockMode,
                 isRecording = cameraState.isRecording,
                 recordingSec = cameraState.recordingDurationSec,
-                modelStatus = modelStatus,
-                isScanning = isScanning,
-                onSelectMode = { viewModel.setHudMode(it) },
                 onGpsClick = {
                     when (gpsState.status) {
-                        GpsLockStatus.NO_PERMISSION -> {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
+                        GpsLockStatus.NO_PERMISSION -> locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
                             )
-                        }
+                        )
                         GpsLockStatus.PROVIDER_DISABLED -> {
                             viewModel.refreshLocationPermissionState()
                             uiScope.launch {
                                 val res = snackbarHostState.showSnackbar(
-                                    message = "Device GPS is OFF. Enable Location services for real GPS speed.",
+                                    message = "Device GPS is OFF. Enable Location for real GPS speed.",
                                     actionLabel = "Location",
                                     duration = SnackbarDuration.Long
                                 )
                                 if (res == SnackbarResult.ActionPerformed) {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                                    }
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
                                 }
                             }
                         }
@@ -480,86 +445,78 @@ fun MainCameraScreen(
                         }
                     }
                 },
-                onOpenSettings = onOpenSettings,
-                onOpenCalibration = { showCalibrationDialog = true },
-                speedLimitState = speedLimitState,
-                orientationLockMode = orientationLockMode,
-                batteryPercent = deviceHealth.batteryPercent,
-                nightVisionEnabled = nightVisionState.enabled,
-                onCycleOrientationLock = { viewModel.cycleOrientationLock() },
-                isLandscape = isLandscape
+                onCycleOrientationLock = { viewModel.cycleOrientationLock() }
             )
 
-            // Auto low-light Night Vision suggestion pill (honest software enhancement, clickable)
-            AnimatedVisibility(visible = nightVisionState.showSuggestion) {
-                Surface(
-                    onClick = { viewModel.toggleNightVision() },
-                    color = Mark85Glass.copy(alpha = 0.88f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.2.dp, Mark85OrangeBright),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("low_light_nv_suggestion_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Secondary subtle row shown strictly when a real sign, low-light hint, or hazard exists
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedVisibility(visible = nightVisionState.showSuggestion) {
+                    Surface(
+                        onClick = { viewModel.toggleNightVision() },
+                        color = Mark85Glass.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Mark85OrangeBright),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("low_light_nv_suggestion_pill")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.NightlightRound,
-                            contentDescription = "Low light night vision suggestion",
-                            tint = Mark85OrangeBright,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "LOW LIGHT • ENABLE NIGHT VISION (SW)",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 9.5.sp
-                            ),
-                            color = Mark85OrangeBright,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Filled.NightlightRound, contentDescription = null, tint = Mark85OrangeBright, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "LOW LIGHT • NV",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                ),
+                                color = Mark85OrangeBright,
+                                maxLines = 1
+                            )
+                        }
                     }
+                }
+
+                if (speedLimitState.isKnown) {
+                    RoadSpeedLimitBadge(speedLimitState = speedLimitState)
                 }
             }
 
-            AnimatedVisibility(visible = overspeedHazard != null) {
-                overspeedHazard?.let { hazard ->
+            AnimatedVisibility(visible = primaryHazard != null) {
+                primaryHazard?.let { hazard ->
+                    val isCrit = hazard.severity == HazardSeverity.CRITICAL
+                    val accent = if (isCrit) AlertCrimson else HazardAmber
                     Surface(
-                        color = AlertCrimson.copy(alpha = 0.88f),
+                        color = accent.copy(alpha = 0.86f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
                         modifier = Modifier
+                            .widthIn(max = 520.dp)
                             .fillMaxWidth()
                             .testTag("overspeed_warning_banner")
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Warning,
-                                contentDescription = "Speed limit exceeded warning",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Filled.Warning, contentDescription = "Hazard warning", tint = Color.White, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "OVER LIMIT • ${hazard.description}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = JetBrainsMonoFontFamily
+                                text = "${hazard.title.uppercase()} • ${hazard.description}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp
                                 ),
                                 color = Color.White,
                                 maxLines = 1,
-                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -589,60 +546,7 @@ fun MainCameraScreen(
             }
         }
 
-        // 2 & 3. LEFT & RIGHT FLOATING TELEMETRY RAILS (width-adaptive for Portrait & Landscape)
-        if (appSettings.showTelemetryPanels) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.CenterStart)
-                    .padding(horizontal = if (isLandscape) 12.dp else 6.dp)
-            ) {
-                val leftRailMax = if (isLandscape) {
-                    (maxWidth * 0.20f).coerceIn(104.dp, 148.dp)
-                } else {
-                    (maxWidth * 0.31f).coerceIn(104.dp, 130.dp)
-                }
-                val rightRailMax = if (isLandscape) {
-                    (maxWidth * 0.22f).coerceIn(110.dp, 160.dp)
-                } else {
-                    (maxWidth * 0.33f).coerceIn(110.dp, 140.dp)
-                }
-
-                Mark85LeftPanel(
-                    health = deviceHealth,
-                    gpsState = gpsState,
-                    measuredFps = measuredFps,
-                    lastInferenceMs = lastInferenceMs,
-                    showFps = appSettings.showFpsDisplay,
-                    expanded = leftPanelExpanded,
-                    onToggleExpand = { leftPanelExpanded = !leftPanelExpanded },
-                    maxWidthDp = leftRailMax,
-                    modifier = Modifier.align(Alignment.CenterStart)
-                )
-
-                Mark85RightPanel(
-                    tracks = trackedObjects,
-                    telemetries = telemetries,
-                    selectedTrackId = selectedTrackId,
-                    isCalibrated = calibration.isCalibrated,
-                    expanded = rightPanelExpanded,
-                    onCycleTarget = {
-                        if (trackedObjects.isNotEmpty()) {
-                            val idx = trackedObjects.indexOfFirst { it.trackId == selectedTrackId }
-                            val nextIdx = (idx + 1) % trackedObjects.size
-                            selectedTrackId = trackedObjects[nextIdx].trackId
-                        } else {
-                            selectedTrackId = null
-                        }
-                    },
-                    onToggleExpand = { rightPanelExpanded = !rightPanelExpanded },
-                    maxWidthDp = rightRailMax,
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                )
-            }
-        }
-
-        // 4. BOTTOM PANEL: Mode Summary Card + Optics + JARVIS Voice Dock + Controls
+        // 4. BOTTOM DOCK: optional selected-object card, sleek TOOLS handle, & exact 5-button bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -650,17 +554,17 @@ fun MainCameraScreen(
                 .onSizeChanged { bottomHudHeightPx = it.height }
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.82f), ObsidianBlack.copy(alpha = 0.94f))
+                        colors = listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.72f))
                     )
                 )
                 .navigationBarsPadding()
                 .padding(
-                    horizontal = if (isLandscape) 12.dp else 8.dp,
-                    vertical = if (isLandscape) 3.dp else 6.dp
+                    horizontal = if (isLandscape) 20.dp else 10.dp,
+                    vertical = if (isLandscape) 4.dp else 8.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Selected object detail card (shown ONLY when user taps/selects a tracked object)
             val selectedTrack = selectedTrackId?.let { id -> trackedObjects.firstOrNull { it.trackId == id } }
             AnimatedVisibility(visible = selectedTrack != null) {
                 selectedTrack?.let { track ->
@@ -672,240 +576,55 @@ fun MainCameraScreen(
                         displayNumber = num,
                         telemetry = tel,
                         isCalibrated = calibration.isCalibrated,
-                        onDismiss = { selectedTrackId = null }
+                        onDismiss = { selectedTrackId = null },
+                        modifier = Modifier.widthIn(max = 560.dp)
                     )
                 }
             }
 
-            // Mode-adaptive compact summary strip
-            when (activeHudMode) {
-                HudMode.DASHBOARD -> {
-                    Surface(
-                        color = Mark85Glass,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Mark85BorderCyan.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth().testTag("hud_summary_dashboard")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "LIVE DASHBOARD • GPS SPD: $gpsSpeedText",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = Mark85Cyan,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "People: ${sceneAnalysis.peopleCount} • Vehicles: ${sceneAnalysis.vehicleCount}",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = onOpenDashboard,
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("open_full_dashboard_button")
-                            ) {
-                                Text("DETAILS", color = Mark85Cyan, fontSize = 10.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-                HudMode.DASHCAM -> {
-                    Surface(
-                        color = Mark85Glass,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hazards.isNotEmpty()) AlertCrimson.copy(alpha = 0.75f) else Mark85BorderCyan.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.fillMaxWidth().testTag("hud_summary_dashcam")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val topHazard = hazards.firstOrNull()
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (topHazard != null) {
-                                    Icon(
-                                        Icons.Filled.Warning,
-                                        contentDescription = "Hazard alert",
-                                        tint = if (topHazard.severity == HazardSeverity.CRITICAL) AlertCrimson else HazardAmber,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Text(
-                                    text = topHazard?.description ?: run {
-                                        val vehCount = trackedObjects.count { it.category.isVehicle }
-                                        if (vehCount == 0) "Scanning 50m road view" else "Tracking $vehCount vehicle${if (vehCount == 1) "" else "s"}"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = if (topHazard != null) Mark85OrangeBright else TextPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = { viewModel.toggleLongRangeRoi() },
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_long_range_button")
-                            ) {
-                                Icon(
-                                    Icons.Filled.CenterFocusStrong,
-                                    contentDescription = "Toggle long-range ROI",
-                                    tint = if (appSettings.longRangeRoiEnabled) NeonMint else TextSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = if (appSettings.longRangeRoiEnabled) "ROI ON" else "ROI",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.5.sp),
-                                    color = if (appSettings.longRangeRoiEnabled) NeonMint else Mark85Cyan,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            TextButton(
-                                onClick = onOpenDashcam,
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("open_full_dashcam_button")
-                            ) {
-                                Text("LOG", color = Mark85Cyan, fontSize = 10.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-                HudMode.OCR_SCAN -> {
-                    Surface(
-                        color = Mark85Glass,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Mark85BorderCyan.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth().testTag("hud_summary_ocr")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (ocrBusy) "LIVE OCR SCANNING..." else "LIVE OCR SCAN",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = Mark85Cyan,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Text(
-                                    text = ocrResult?.fullText?.replace('\n', ' ')?.ifBlank { "No text detected yet" }
-                                        ?: "Point at road sign or text",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.speakOcrResult() },
-                                modifier = Modifier.testTag("hud_ocr_speak_button")
-                            ) {
-                                Icon(Icons.Filled.RecordVoiceOver, contentDescription = "Speak OCR text in Hindi", tint = NeonMint)
-                            }
-                            IconButton(
-                                onClick = onOpenOcr,
-                                modifier = Modifier.testTag("open_full_ocr_button")
-                            ) {
-                                Icon(Icons.Filled.DocumentScanner, contentDescription = "Open full OCR scanner", tint = Mark85Cyan)
-                            }
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = showOpticsControls) {
-                Surface(
-                    color = DeepNavy.copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Mark85BorderCyan.copy(alpha = 0.45f))
+            // Minimal translucent TOOLS handle opening all preserved modes/optics/diagnostics
+            Surface(
+                onClick = { showQuickSheet = true },
+                color = Mark85Glass.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(0.9.dp, Mark85BorderCyan.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("open_tools_sheet_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text(
-                            text = "Zoom ${"%.1f".format(cameraState.zoomRatio)}x",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Mark85Cyan
-                        )
-                        Slider(
-                            value = cameraState.zoomRatio,
-                            onValueChange = { viewModel.setZoom(it) },
-                            valueRange = cameraState.minZoomRatio..cameraState.maxZoomRatio.coerceAtLeast(1.1f),
-                            colors = SliderDefaults.colors(thumbColor = Mark85Cyan, activeTrackColor = Mark85Cyan)
-                        )
-                        if (cameraState.exposureRange.last > cameraState.exposureRange.first) {
-                            Text(
-                                text = "Exposure EV ${cameraState.exposureIndex}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextSecondary
-                            )
-                            Slider(
-                                value = cameraState.exposureIndex.toFloat(),
-                                onValueChange = { viewModel.setExposure(it.toInt()) },
-                                valueRange = cameraState.exposureRange.first.toFloat()..cameraState.exposureRange.last.toFloat(),
-                                colors = SliderDefaults.colors(thumbColor = Mark85Cyan, activeTrackColor = Mark85Cyan)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "Open Mark 85 tools",
+                        tint = Mark85Cyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (voiceState.isListening) "LISTENING" else activeHudMode.displayLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.8.sp,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = if (voiceState.isListening) AlertCrimson else Mark85Cyan,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
-            Mark85BottomPanel(
-                voiceState = voiceState,
-                ttsEnabled = voiceSettings.ttsEnabled,
-                hasMicPermission = hasMicPermission,
-                isRecording = cameraState.isRecording,
-                liveSpeedText = gpsSpeedText,
-                speedSourceLabel = speedSourceLabel,
-                showOptics = showOpticsControls,
+            Mark85UltraBottomBar(
                 nightVisionState = nightVisionState,
-                torchEnabled = cameraState.torchEnabled,
-                hasFlashUnit = cameraState.hasFlashUnit,
+                voiceState = voiceState,
+                hasMicPermission = hasMicPermission,
                 onToggleNightVision = { viewModel.toggleNightVision() },
-                onToggleTorch = { viewModel.toggleTorch() },
-                onToggleHindiVoice = { viewModel.toggleHindiVoice() },
-                onMicClick = {
+                onOpenMemory = onOpenMemory,
+                onJarvisClick = {
                     if (!hasMicPermission) {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     } else if (voiceState.isListening) {
@@ -917,16 +636,8 @@ fun MainCameraScreen(
                     }
                 },
                 onCapture = { viewModel.captureFrameWithMetadata() },
-                onRecordToggle = {
-                    if (!hasMicPermission && !cameraState.isRecording) {
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                    viewModel.toggleVideoRecording()
-                },
-                onSwitchCamera = { previewViewRef?.let { viewModel.switchCamera(lifecycleOwner, it) } },
-                onOpenGallery = onOpenGallery,
-                onOpenMemory = onOpenMemory,
-                onToggleOptics = { showOpticsControls = !showOpticsControls }
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.widthIn(max = 580.dp)
             )
         }
 
@@ -935,7 +646,46 @@ fun MainCameraScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (isLandscape) 140.dp else 220.dp)
+                .padding(bottom = if (isLandscape) 128.dp else 148.dp)
+        )
+    }
+
+    if (showQuickSheet) {
+        Mark85UltraQuickSheet(
+            activeHudMode = activeHudMode,
+            ttsEnabled = voiceSettings.ttsEnabled,
+            longRangeRoiEnabled = appSettings.longRangeRoiEnabled,
+            cameraState = cameraState,
+            gpsState = gpsState,
+            compassState = compassState,
+            health = deviceHealth,
+            horizonState = horizonState,
+            measuredFps = measuredFps,
+            lastInferenceMs = lastInferenceMs,
+            isCalibrated = calibration.isCalibrated,
+            ocrSummaryText = ocrResult?.fullText?.replace('\n', ' ')?.ifBlank { "No text detected yet" }
+                ?: "Point camera at sign or text",
+            onDismiss = { showQuickSheet = false },
+            onSelectMode = { viewModel.setHudMode(it) },
+            onOpenDashboard = onOpenDashboard,
+            onOpenDashcam = onOpenDashcam,
+            onOpenOcr = onOpenOcr,
+            onSpeakOcr = { viewModel.speakOcrResult() },
+            onToggleLongRangeRoi = { viewModel.toggleLongRangeRoi() },
+            onToggleHindiVoice = { viewModel.toggleHindiVoice() },
+            onToggleTorch = { viewModel.toggleTorch() },
+            onToggleRecord = {
+                if (!hasMicPermission && !cameraState.isRecording) {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                viewModel.toggleVideoRecording()
+            },
+            onSwitchCamera = { previewViewRef?.let { viewModel.switchCamera(lifecycleOwner, it) } },
+            onOpenGallery = onOpenGallery,
+            onOpenCalibration = { showCalibrationDialog = true },
+            onOpenModels = onOpenModels,
+            onZoomChange = { viewModel.setZoom(it) },
+            onExposureChange = { viewModel.setExposure(it) }
         )
     }
 

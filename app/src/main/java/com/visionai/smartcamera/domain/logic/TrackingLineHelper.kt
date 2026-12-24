@@ -1,6 +1,10 @@
 package com.visionai.smartcamera.domain.logic
 
 import com.visionai.smartcamera.domain.model.ObjectCategory
+import com.visionai.smartcamera.domain.model.SpeedReliability
+import com.visionai.smartcamera.domain.model.TrackedObject
+import com.visionai.smartcamera.domain.model.VehicleTelemetry
+import kotlin.math.roundToInt
 
 enum class TrackingLineColorKey {
     GREEN_CAR,
@@ -18,6 +22,19 @@ data class TrackingLineEndpoints(
     val targetX: Float,
     val targetY: Float,
     val colorKey: TrackingLineColorKey
+)
+
+enum class VehicleSpeedCalloutKind {
+    ESTIMATED_MOVING,
+    CALIBRATE_REQUIRED,
+    UNAVAILABLE
+}
+
+data class VehicleSpeedCallout(
+    val kind: VehicleSpeedCalloutKind,
+    val primaryText: String,
+    val unitText: String = "",
+    val badgeText: String = ""
 )
 
 /**
@@ -190,5 +207,133 @@ object TrackingLineHelper {
             else -> cleaned.uppercase()
         }
         return "$displayNumber $shortName"
+    }
+
+    /**
+     * Concise minimal object badge paired with the unique tracking ID (e.g., "#12 CAR", "#15 BIKE").
+     */
+    fun formatTrackBadge(
+        trackId: Int,
+        rawLabel: String,
+        category: ObjectCategory
+    ): String {
+        val cleaned = rawLabel.trim().lowercase()
+        val shortName = when {
+            cleaned.isEmpty() || cleaned == "unknown" || cleaned == "???" -> "OBJECT"
+            cleaned == "motorcycle" || cleaned == "motorbike" || cleaned == "bicycle" || cleaned == "bike" || cleaned == "scooter" -> "BIKE"
+            cleaned == "traffic light" -> "LIGHT"
+            cleaned == "stop sign" -> "STOP SIGN"
+            cleaned == "fire hydrant" -> "HYDRANT"
+            cleaned == "parking meter" -> "METER"
+            cleaned == "pedestrian" || cleaned == "human" || cleaned == "person" -> "PERSON"
+            category == ObjectCategory.CAR -> "CAR"
+            category == ObjectCategory.BUS -> "BUS"
+            category == ObjectCategory.TRUCK -> if ("van" in cleaned) "VAN" else "TRUCK"
+            else -> cleaned.uppercase()
+        }
+        return "#$trackId $shortName"
+    }
+
+    /**
+     * Computes an independent, crossing-free set of tracking lines for EVERY visible
+     * detected object:
+     * - Vehicles, humans, and animals anchor at calibrated ground-contact bottom-center.
+     * - Other classes (signs, furniture, electronics, etc.) anchor at bounding-box center.
+     * - Origins are distributed monotonically left-to-right along the lower HUD baseline
+     *   rail so tracking lines stay separated and NEVER cross unnecessarily.
+     */
+    fun computeOrderedTrackingLines(
+        items: List<Pair<TrackedObject, ViewBox>>,
+        viewWidth: Float,
+        viewHeight: Float,
+        baselineY: Float
+    ): List<TrackingLineEndpoints> {
+        if (items.isEmpty() || viewWidth <= 0f || viewHeight <= 0f) return emptyList()
+        val safeBaselineY = baselineY.coerceIn(0f, viewHeight)
+
+        val anchored = items.mapNotNull { (track, box) ->
+            if (!box.isVisible) return@mapNotNull null
+            val isGroundContact = track.category.isVehicle ||
+                track.category == ObjectCategory.HUMAN ||
+                track.category == ObjectCategory.ANIMAL
+            val targetX = ((box.left + box.right) * 0.5f).coerceIn(0f, viewWidth)
+            val targetY = if (isGroundContact) {
+                box.bottom.coerceIn(0f, viewHeight)
+            } else {
+                ((box.top + box.bottom) * 0.5f).coerceIn(0f, viewHeight)
+            }
+            Triple(track, targetX, targetY)
+        }.sortedWith(compareBy({ it.second }, { it.first.trackId }))
+
+        if (anchored.isEmpty()) return emptyList()
+
+        val minOriginX = viewWidth * 0.14f
+        val maxOriginX = viewWidth * 0.86f
+        val span = (maxOriginX - minOriginX).coerceAtLeast(0f)
+        val count = anchored.size
+
+        return anchored.mapIndexed { idx, (track, targetX, targetY) ->
+            val originX = if (count == 1) {
+                viewWidth * 0.5f
+            } else {
+                // Blend evenly distributed rail slot with targetX monotonically to keep
+                // angles elegant while strictly preserving left-to-right non-crossing order.
+                val slotX = minOriginX + span * (idx.toFloat() / (count - 1).toFloat())
+                slotX.coerceIn(minOriginX, maxOriginX)
+            }
+            TrackingLineEndpoints(
+                trackId = track.trackId,
+                originX = originX,
+                originY = safeBaselineY,
+                targetX = targetX,
+                targetY = targetY,
+                colorKey = resolveColorKey(track.category, track.label)
+            )
+        }
+    }
+
+    /**
+     * Resolves the individual speed callout displayed above a road vehicle's tracking box:
+     * - Returns null for pedestrians (HUMAN), non-vehicle objects, and stationary vehicles.
+     * - Returns CALIBRATE_REQUIRED when calibration is missing (never fabricates speeds).
+     * - Returns UNAVAILABLE ("SPEED UNAVAILABLE") when baseline frames or distance are unavailable.
+     * - Returns ESTIMATED_MOVING with large KM/H value + "EST" badge when a real calibrated
+     *   estimate exists for a moving vehicle.
+     */
+    fun resolveVehicleSpeedCallout(
+        track: TrackedObject,
+        telemetry: VehicleTelemetry?
+    ): VehicleSpeedCallout? {
+        if (!track.category.isVehicle) return null
+        if (telemetry == null) {
+            return VehicleSpeedCallout(
+                kind = VehicleSpeedCalloutKind.UNAVAILABLE,
+                primaryText = "SPEED UNAVAILABLE"
+            )
+        }
+        return when (telemetry.speedReliability) {
+            SpeedReliability.UNCALIBRATED -> VehicleSpeedCallout(
+                kind = VehicleSpeedCalloutKind.CALIBRATE_REQUIRED,
+                primaryText = "CALIBRATE"
+            )
+            SpeedReliability.ACQUIRING,
+            SpeedReliability.UNAVAILABLE -> VehicleSpeedCallout(
+                kind = VehicleSpeedCalloutKind.UNAVAILABLE,
+                primaryText = "SPEED UNAVAILABLE"
+            )
+            SpeedReliability.CALIBRATED_ESTIMATE -> {
+                val spd = telemetry.estimatedSpeedKmh
+                if (!telemetry.isSpeedAvailable || telemetry.isStationary || spd == null || spd < DashcamKinematicsEngine.STATIONARY_THRESHOLD_KMH) {
+                    null
+                } else {
+                    VehicleSpeedCallout(
+                        kind = VehicleSpeedCalloutKind.ESTIMATED_MOVING,
+                        primaryText = "${spd.roundToInt()}",
+                        unitText = "KM/H",
+                        badgeText = "EST"
+                    )
+                }
+            }
+        }
     }
 }

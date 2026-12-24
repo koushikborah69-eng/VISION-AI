@@ -6,6 +6,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Build
 import android.util.Log
 import com.visionai.smartcamera.domain.logic.CocoLabels
 import com.visionai.smartcamera.domain.logic.DetectionPostProcessor
@@ -463,7 +464,7 @@ class LiteRtObjectDetector {
         mappedBuffer: MappedByteBuffer?,
         preferGpu: Boolean
     ): Triple<Interpreter, String, AutoCloseable?> {
-        if (preferGpu) {
+        if (preferGpu && !isRunningOnEmulator()) {
             val gpuAttempt = runCatching {
                 val delegateClass = Class.forName("org.tensorflow.lite.gpu.GpuDelegate")
                 val delegateIface = Class.forName("org.tensorflow.lite.Delegate")
@@ -488,6 +489,8 @@ class LiteRtObjectDetector {
                     "LiteRT 2.3.0 Interpreter GPU delegate unavailable for dynamic UINT8 post-process; using CPU (XNNPACK ×4)"
                 )
             }
+        } else if (preferGpu) {
+            Log.i(TAG, "Skipping LiteRT GPU delegate probing on emulator; using CPU (XNNPACK ×4)")
         }
 
         // EfficientDet-Lite0 contains custom op TFLite_Detection_PostProcess with dynamic outputs,
@@ -691,6 +694,22 @@ class LiteRtObjectDetector {
                 if (s > 1.01f && s <= 200f) scoresHasClassIndex = true
             }
             return classesAllUnitRange && scoresHasClassIndex
+        }
+        private fun isRunningOnEmulator(): Boolean {
+            val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
+            val model = Build.MODEL.orEmpty().lowercase()
+            val hardware = Build.HARDWARE.orEmpty().lowercase()
+            val product = Build.PRODUCT.orEmpty().lowercase()
+            return fingerprint.startsWith("generic") ||
+                fingerprint.startsWith("unknown") ||
+                model.contains("google_sdk") ||
+                model.contains("emulator") ||
+                model.contains("android sdk built for") ||
+                hardware.contains("goldfish") ||
+                hardware.contains("ranchu") ||
+                product.contains("sdk_gphone") ||
+                product.contains("vbox86p") ||
+                product.contains("emulator")
         }
     }
 }

@@ -70,6 +70,7 @@ import com.visionai.smartcamera.domain.logic.LabelPlacement
 import com.visionai.smartcamera.domain.logic.SpeedLimitSignDetector
 import com.visionai.smartcamera.domain.logic.TrackingLineColorKey
 import com.visionai.smartcamera.domain.logic.TrackingLineHelper
+import com.visionai.smartcamera.domain.logic.VehicleSpeedCalloutKind
 import com.visionai.smartcamera.domain.model.DetectionLabelHelper
 import com.visionai.smartcamera.domain.model.ModelStatus
 import com.visionai.smartcamera.domain.model.ObjectCategory
@@ -91,6 +92,7 @@ import com.visionai.smartcamera.ui.theme.ElectricBlueBright
 import com.visionai.smartcamera.ui.theme.HazardAmber
 import com.visionai.smartcamera.ui.theme.HologramCyan
 import com.visionai.smartcamera.ui.theme.JetBrainsMonoFontFamily
+import com.visionai.smartcamera.ui.theme.SpaceGroteskFontFamily
 import com.visionai.smartcamera.ui.theme.NavyOutline
 import com.visionai.smartcamera.ui.theme.NavySurface
 import com.visionai.smartcamera.ui.theme.NeonMint
@@ -144,6 +146,24 @@ fun trackingLineColor(category: ObjectCategory, rawLabel: String): Color =
         TrackingLineColorKey.CYAN_DEFAULT -> detectionOverlayColor(category)
     }
 
+/**
+ * Mark 85 Ultra harmonious tracking palette: smooth cyan, green, and blue graphics
+ * with subtle orange accents strictly for trucks/warnings.
+ */
+fun ultraTrackingColor(category: ObjectCategory, rawLabel: String): Color {
+    val key = TrackingLineHelper.resolveColorKey(category, rawLabel)
+    return when {
+        key == TrackingLineColorKey.GREEN_CAR -> TrackingCarGreen
+        key == TrackingLineColorKey.BLUE_BIKE -> TrackingBikeBlue
+        key == TrackingLineColorKey.YELLOW_AUTO -> Mark85OrangeBright
+        key == TrackingLineColorKey.ORANGE_TRUCK -> Mark85OrangeBright
+        category == ObjectCategory.BUS -> ElectricBlueBright
+        category == ObjectCategory.HUMAN -> Mark85Cyan
+        category == ObjectCategory.TRAFFIC_SIGN -> AlertCrimson
+        else -> Mark85Cyan
+    }
+}
+
 @Composable
 fun HolographicScannerOverlay(
     tracks: List<TrackedObject>,
@@ -173,39 +193,21 @@ fun HolographicScannerOverlay(
     val telemetryById = androidx.compose.runtime.remember(telemetries) {
         telemetries.associateBy { it.trackId }
     }
-    val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
-    val radarSweepAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "radar_sweep"
-    )
+    val infiniteTransition = rememberInfiniteTransition(label = "hud_ultra")
     val outerRingAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = LinearEasing),
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "outer_ring_angle"
     )
-    val innerRingAngle by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "inner_ring_angle"
-    )
     val scanLineProgress by infiniteTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.86f,
+        initialValue = 0.16f,
+        targetValue = 0.82f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "scan_line"
@@ -218,15 +220,16 @@ fun HolographicScannerOverlay(
     ) {
         val w = size.width
         val h = size.height
-        val reticleCenter = Offset(w * 0.5f, h * 0.48f)
+        val reticleCenter = Offset(w * 0.5f, h * 0.46f)
+        val railBaselineY = (h - safeBottomPx - 8.dp.toPx()).coerceIn(h * 0.52f, h - 14.dp.toPx())
 
-        // Subtle software Night Vision translucent green-cyan shadow-lift tint (never claims thermal/IR)
+        // Subtle software Night Vision shadow-lift tint (never claims thermal/IR)
         if (nightVisionEnabled) {
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFF00FFB8).copy(alpha = 0.08f),
-                        Color(0xFF003B2F).copy(alpha = 0.18f)
+                        Color(0xFF00FFB8).copy(alpha = 0.06f),
+                        Color(0xFF003B2F).copy(alpha = 0.16f)
                     ),
                     center = reticleCenter,
                     radius = maxOf(w, h) * 0.72f
@@ -236,9 +239,9 @@ fun HolographicScannerOverlay(
             )
         }
 
-        // Hide calibration grid, lane, horizon, and hood guide lines unless calibration mode is open
+        // Calibration guides strictly hidden unless calibration dialog is open
         if (showCalibrationGuides && showHudGrid) {
-            val gridColor = HologramCyan.copy(alpha = 0.14f)
+            val gridColor = HologramCyan.copy(alpha = 0.12f)
             drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), strokeWidth = 1.dp.toPx())
             drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = 1.dp.toPx())
@@ -247,28 +250,28 @@ fun HolographicScannerOverlay(
 
         val horizonY = (horizonState.horizonYRatio.coerceIn(0.28f, 0.72f)) * h
         if (showCalibrationGuides && showLaneGuides) {
-            val laneColor = HologramCyan.copy(alpha = 0.28f)
+            val laneColor = HologramCyan.copy(alpha = 0.25f)
             val laneDash = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
             val vanishX = w * 0.5f
-            drawLine(laneColor, Offset(vanishX - w * 0.04f, horizonY), Offset(w * 0.14f, h * 0.96f), 1.5.dp.toPx(), pathEffect = laneDash)
-            drawLine(laneColor, Offset(vanishX + w * 0.04f, horizonY), Offset(w * 0.86f, h * 0.96f), 1.5.dp.toPx(), pathEffect = laneDash)
+            drawLine(laneColor, Offset(vanishX - w * 0.04f, horizonY), Offset(w * 0.14f, h * 0.94f), 1.3.dp.toPx(), pathEffect = laneDash)
+            drawLine(laneColor, Offset(vanishX + w * 0.04f, horizonY), Offset(w * 0.86f, h * 0.94f), 1.3.dp.toPx(), pathEffect = laneDash)
         }
 
         if (showCalibrationGuides && (horizonState.isSensorActive || isCalibrated)) {
             val hColor = if (horizonState.isLocked) NeonMint.copy(alpha = 0.72f) else HologramCyan.copy(alpha = 0.55f)
             val hDash = if (horizonState.isLocked) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
             rotate(degrees = -horizonState.rollDeg.coerceIn(-25f, 25f), pivot = Offset(w * 0.5f, horizonY)) {
-                drawLine(hColor, Offset(w * 0.08f, horizonY), Offset(w * 0.34f, horizonY), 1.5.dp.toPx(), pathEffect = hDash)
-                drawLine(hColor, Offset(w * 0.66f, horizonY), Offset(w * 0.92f, horizonY), 1.5.dp.toPx(), pathEffect = hDash)
-                drawCircle(hColor, radius = 3.dp.toPx(), center = Offset(w * 0.5f, horizonY))
+                drawLine(hColor, Offset(w * 0.08f, horizonY), Offset(w * 0.34f, horizonY), 1.4.dp.toPx(), pathEffect = hDash)
+                drawLine(hColor, Offset(w * 0.66f, horizonY), Offset(w * 0.92f, horizonY), 1.4.dp.toPx(), pathEffect = hDash)
+                drawCircle(hColor, radius = 2.8.dp.toPx(), center = Offset(w * 0.5f, horizonY))
             }
         }
 
         if (showCalibrationGuides && hoodMaskRatio > 0.01f) {
             val maskTop = h * (1f - hoodMaskRatio.coerceIn(0f, 0.35f))
-            drawRect(ObsidianBlack.copy(alpha = 0.42f), Offset(0f, maskTop), Size(w, h - maskTop))
+            drawRect(ObsidianBlack.copy(alpha = 0.38f), Offset(0f, maskTop), Size(w, h - maskTop))
             drawLine(
-                HologramCyan.copy(alpha = 0.55f),
+                HologramCyan.copy(alpha = 0.50f),
                 Offset(0f, maskTop),
                 Offset(w, maskTop),
                 1.dp.toPx(),
@@ -276,7 +279,7 @@ fun HolographicScannerOverlay(
             )
         }
 
-        // Map ALL supported visible tracked objects (NO vehicle-only filter, NO 5-object cap!)
+        // Map EVERY visible tracked object (all supported COCO classes, zero cap!)
         val visibleItems = tracks.mapNotNull { track ->
             val mapped = CoordinateMapper.mapFillCenterBox(
                 box = track.boundingBox,
@@ -295,117 +298,87 @@ fun HolographicScannerOverlay(
             }
         )
 
-        // Sequential numbered names ordered by stable trackId (1 CAR, 2 CAR, 3 BIKE, 4 TRUCK, 5 PERSON, ...)
-        val displayNumbers = TrackingLineHelper.assignDisplayNumbers(visibleItems.map { it.first.trackId })
-
-        // Central Mark 85 Arc-Reactor Reticle + Radar Sweep + 50M FWD SCAN ring
-        val baseRadius = (minOf(w, h) * 0.145f).coerceIn(44.dp.toPx(), 84.dp.toPx())
+        // Minimal, razor-thin Mark 85 Ultra center reticle (zero bulky labels)
         if (showScanningAnimation && isScanning && isModelReady) {
-            val outerStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            val innerStroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            val baseRadius = (minOf(w, h) * 0.105f).coerceIn(32.dp.toPx(), 60.dp.toPx())
             val ringAccent = if (nightVisionEnabled) NeonMint else Mark85Cyan
+            val ringStroke = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
 
-            // Soft rotating radar sweep wedge inside reticle
-            rotate(degrees = radarSweepAngle, pivot = reticleCenter) {
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        0.0f to Color.Transparent,
-                        0.72f to Color.Transparent,
-                        0.92f to ringAccent.copy(alpha = 0.16f),
-                        1.0f to ringAccent.copy(alpha = 0.34f),
-                        center = reticleCenter
-                    ),
-                    startAngle = -55f,
-                    sweepAngle = 55f,
-                    useCenter = true,
-                    topLeft = Offset(reticleCenter.x - baseRadius * 0.92f, reticleCenter.y - baseRadius * 0.92f),
-                    size = Size(baseRadius * 1.84f, baseRadius * 1.84f)
-                )
-            }
-
-            // Outer segmented rotating cyan/blue arcs
             rotate(degrees = outerRingAngle, pivot = reticleCenter) {
-                val r = baseRadius
-                val tl = Offset(reticleCenter.x - r, reticleCenter.y - r)
-                val sz = Size(r * 2f, r * 2f)
-                drawArc(ringAccent.copy(alpha = 0.42f), 0f, 52f, false, tl, sz, style = outerStroke)
-                drawArc(ringAccent.copy(alpha = 0.42f), 120f, 52f, false, tl, sz, style = outerStroke)
-                drawArc(ringAccent.copy(alpha = 0.42f), 240f, 52f, false, tl, sz, style = outerStroke)
-                drawArc(Mark85Blue.copy(alpha = 0.30f), 68f, 36f, false, tl, sz, style = outerStroke)
-                drawArc(Mark85Blue.copy(alpha = 0.30f), 188f, 36f, false, tl, sz, style = outerStroke)
-                drawArc(Mark85Blue.copy(alpha = 0.30f), 308f, 36f, false, tl, sz, style = outerStroke)
+                val tl = Offset(reticleCenter.x - baseRadius, reticleCenter.y - baseRadius)
+                val sz = Size(baseRadius * 2f, baseRadius * 2f)
+                drawArc(ringAccent.copy(alpha = 0.28f), 0f, 48f, false, tl, sz, style = ringStroke)
+                drawArc(ringAccent.copy(alpha = 0.28f), 120f, 48f, false, tl, sz, style = ringStroke)
+                drawArc(ringAccent.copy(alpha = 0.28f), 240f, 48f, false, tl, sz, style = ringStroke)
+                drawArc(Mark85Blue.copy(alpha = 0.22f), 64f, 34f, false, tl, sz, style = ringStroke)
+                drawArc(Mark85Blue.copy(alpha = 0.22f), 184f, 34f, false, tl, sz, style = ringStroke)
+                drawArc(Mark85Blue.copy(alpha = 0.22f), 304f, 34f, false, tl, sz, style = ringStroke)
             }
 
-            // Inner counter-rotating targeting ring (subtle orange accent when real targets are locked)
-            rotate(degrees = innerRingAngle, pivot = reticleCenter) {
-                val r = baseRadius * 0.64f
-                val tl = Offset(reticleCenter.x - r, reticleCenter.y - r)
-                val sz = Size(r * 2f, r * 2f)
-                val arcAccent = if (visibleItems.isNotEmpty() && hudOrangeHighlights) {
-                    Mark85Orange.copy(alpha = 0.46f)
-                } else {
-                    ringAccent.copy(alpha = 0.34f)
-                }
-                drawArc(arcAccent, 18f, 70f, false, tl, sz, style = innerStroke)
-                drawArc(arcAccent, 198f, 70f, false, tl, sz, style = innerStroke)
-            }
-
-            // Crosshair ticks & glowing center hub (origin of ALL individual object lines)
-            val tickInner = baseRadius * 0.16f
-            val tickOuter = baseRadius * 0.32f
-            drawLine(ringAccent.copy(alpha = 0.55f), Offset(reticleCenter.x - tickOuter, reticleCenter.y), Offset(reticleCenter.x - tickInner, reticleCenter.y), 1.1.dp.toPx())
-            drawLine(ringAccent.copy(alpha = 0.55f), Offset(reticleCenter.x + tickInner, reticleCenter.y), Offset(reticleCenter.x + tickOuter, reticleCenter.y), 1.1.dp.toPx())
-            drawLine(ringAccent.copy(alpha = 0.55f), Offset(reticleCenter.x, reticleCenter.y - tickOuter), Offset(reticleCenter.x, reticleCenter.y - tickInner), 1.1.dp.toPx())
-            drawLine(ringAccent.copy(alpha = 0.55f), Offset(reticleCenter.x, reticleCenter.y + tickInner), Offset(reticleCenter.x, reticleCenter.y + tickOuter), 1.1.dp.toPx())
-            drawCircle(ringAccent.copy(alpha = 0.24f), radius = 8.dp.toPx(), center = reticleCenter)
-            drawCircle(ringAccent.copy(alpha = 0.85f), radius = 2.8.dp.toPx(), center = reticleCenter)
-
-            // Crisp micro tag under the reticle showing active 50M FWD SCAN range mode
-            val rangeTagStyle = TextStyle(
-                color = ringAccent.copy(alpha = 0.78f),
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 8.sp,
-                letterSpacing = 0.8.sp
-            )
-            val rangeMeasured = textMeasurer.measure("50M FWD SCAN", style = rangeTagStyle, maxLines = 1)
-            drawText(
-                textLayoutResult = rangeMeasured,
-                topLeft = Offset(
-                    reticleCenter.x - rangeMeasured.size.width * 0.5f,
-                    reticleCenter.y + baseRadius + 4.dp.toPx()
-                )
+            // Ultra-delicate center crosshair
+            val tIn = baseRadius * 0.28f
+            val tOut = baseRadius * 0.48f
+            val tickAlpha = if (visibleItems.isNotEmpty()) 0.24f else 0.42f
+            drawLine(ringAccent.copy(alpha = tickAlpha), Offset(reticleCenter.x - tOut, reticleCenter.y), Offset(reticleCenter.x - tIn, reticleCenter.y), 1.dp.toPx())
+            drawLine(ringAccent.copy(alpha = tickAlpha), Offset(reticleCenter.x + tIn, reticleCenter.y), Offset(reticleCenter.x + tOut, reticleCenter.y), 1.dp.toPx())
+            drawLine(ringAccent.copy(alpha = tickAlpha), Offset(reticleCenter.x, reticleCenter.y - tOut), Offset(reticleCenter.x, reticleCenter.y - tIn), 1.dp.toPx())
+            drawLine(ringAccent.copy(alpha = tickAlpha), Offset(reticleCenter.x, reticleCenter.y + tIn), Offset(reticleCenter.x, reticleCenter.y + tOut), 1.dp.toPx())
+            drawCircle(
+                color = if (visibleItems.isNotEmpty() && hudOrangeHighlights) Mark85Orange.copy(alpha = 0.65f) else ringAccent.copy(alpha = 0.6f),
+                radius = 2.dp.toPx(),
+                center = reticleCenter
             )
 
-            // Gentle horizontal scanline only while actively searching with no detections yet
+            // Gentle horizontal sweep ONLY while idle-scanning with zero objects
             if (visibleItems.isEmpty()) {
                 val scanY = h * scanLineProgress
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, ringAccent.copy(alpha = 0.11f), Color.Transparent),
-                        startY = (scanY - 24.dp.toPx()).coerceAtLeast(0f),
-                        endY = (scanY + 24.dp.toPx()).coerceAtMost(h)
+                        colors = listOf(Color.Transparent, ringAccent.copy(alpha = 0.08f), Color.Transparent),
+                        startY = (scanY - 22.dp.toPx()).coerceAtLeast(0f),
+                        endY = (scanY + 22.dp.toPx()).coerceAtMost(h)
                     ),
-                    topLeft = Offset(0f, (scanY - 24.dp.toPx()).coerceAtLeast(0f)),
-                    size = Size(w, 48.dp.toPx())
+                    topLeft = Offset(0f, (scanY - 22.dp.toPx()).coerceAtLeast(0f)),
+                    size = Size(w, 44.dp.toPx())
                 )
                 drawLine(
-                    color = ringAccent.copy(alpha = 0.34f),
-                    start = Offset(24.dp.toPx(), scanY),
-                    end = Offset(w - 24.dp.toPx(), scanY),
-                    strokeWidth = 1.dp.toPx()
+                    color = ringAccent.copy(alpha = 0.24f),
+                    start = Offset(32.dp.toPx(), scanY),
+                    end = Offset(w - 32.dp.toPx(), scanY),
+                    strokeWidth = 0.9.dp.toPx()
                 )
             }
         }
 
-        // Pass 1: Draw a SEPARATE glowing neon line from the EXACT central HUD reticle
-        // straight to the EXACT center of EACH detected object's bounding box.
-        // 5 objects -> 5 lines. 10 objects -> 10 lines. Zero shared lines, zero fake lines.
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
-        val lineGlowPx = 4.6.dp.toPx()
-        val lineCorePx = 1.7.dp.toPx()
+        // Subtle baseline tracking rail (only rendered when >= 1 real object is tracked)
+        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+        val trackById = visibleItems.associateBy { it.first.trackId }
+        val orderedLines = TrackingLineHelper.computeOrderedTrackingLines(
+            items = visibleItems,
+            viewWidth = w,
+            viewHeight = h,
+            baselineY = railBaselineY
+        )
 
-        for ((track, mapped) in visibleItems) {
+        if (orderedLines.isNotEmpty()) {
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, Mark85Cyan.copy(alpha = 0.34f), Mark85Blue.copy(alpha = 0.34f), Color.Transparent)
+                ),
+                start = Offset(w * 0.10f, railBaselineY),
+                end = Offset(w * 0.90f, railBaselineY),
+                strokeWidth = 1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Pass 1: Separate, thin, crossing-free tracking line for EVERY detected object
+        val lineGlowPx = 3.8.dp.toPx()
+        val lineCorePx = 1.35.dp.toPx()
+
+        for (line in orderedLines) {
+            val pair = trackById[line.trackId] ?: continue
+            val track = pair.first
             val tel = telemetryById[track.trackId]
             val isOverspeed = SpeedLimitSignDetector.isSpeedExceeded(
                 measuredSpeedKmh = tel?.estimatedSpeedKmh,
@@ -416,60 +389,55 @@ fun HolographicScannerOverlay(
             val accentColor = when {
                 isOverspeed -> AlertCrimson
                 isSelected -> Mark85Cyan
-                else -> trackingLineColor(track.category, track.label)
+                else -> ultraTrackingColor(track.category, track.label)
             }
             val lineAlpha = when {
-                track.isCoasted -> 0.45f
-                isSelected || isOverspeed -> 1.0f
-                else -> 0.88f
+                track.isCoasted -> 0.42f
+                isSelected || isOverspeed -> 0.96f
+                else -> 0.78f
             }
-            val link = TrackingLineHelper.computeReticleToObjectCenterLink(
-                trackId = track.trackId,
-                category = track.category,
-                rawLabel = track.label,
-                mappedBox = mapped,
-                reticleCenterX = reticleCenter.x,
-                reticleCenterY = reticleCenter.y,
-                viewWidth = w,
-                viewHeight = h
+            val start = Offset(line.originX, line.originY)
+            val end = Offset(line.targetX, line.targetY)
+
+            drawLine(
+                color = accentColor.copy(alpha = lineAlpha * 0.24f),
+                start = start,
+                end = end,
+                strokeWidth = if (isSelected) lineGlowPx + 1.5.dp.toPx() else lineGlowPx,
+                cap = StrokeCap.Round,
+                pathEffect = if (track.isCoasted) dashEffect else null
             )
-            if (link != null) {
-                val start = Offset(link.originX, link.originY)
-                val end = Offset(link.targetX, link.targetY)
-                drawLine(
-                    color = accentColor.copy(alpha = lineAlpha * 0.28f),
-                    start = start,
-                    end = end,
-                    strokeWidth = if (isSelected) lineGlowPx + 2.dp.toPx() else lineGlowPx,
-                    cap = StrokeCap.Round,
-                    pathEffect = if (track.isCoasted) dashEffect else null
-                )
-                drawLine(
-                    color = accentColor.copy(alpha = lineAlpha),
-                    start = start,
-                    end = end,
-                    strokeWidth = if (isSelected) lineCorePx + 0.8.dp.toPx() else lineCorePx,
-                    cap = StrokeCap.Round,
-                    pathEffect = if (track.isCoasted) dashEffect else null
-                )
-                // Target center lock dot strictly at the object's exact bounding-box center
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    radius = if (isSelected) 5.5.dp.toPx() else 4.2.dp.toPx(),
-                    center = end
-                )
-                drawCircle(
-                    color = accentColor.copy(alpha = lineAlpha),
-                    radius = if (isSelected) 3.8.dp.toPx() else 2.7.dp.toPx(),
-                    center = end
-                )
-            }
+            drawLine(
+                color = accentColor.copy(alpha = lineAlpha),
+                start = start,
+                end = end,
+                strokeWidth = if (isSelected) lineCorePx + 0.6.dp.toPx() else lineCorePx,
+                cap = StrokeCap.Round,
+                pathEffect = if (track.isCoasted) dashEffect else null
+            )
+            // Small dedicated origin node on rail
+            drawCircle(
+                color = accentColor.copy(alpha = lineAlpha),
+                radius = if (isSelected) 3.2.dp.toPx() else 2.2.dp.toPx(),
+                center = start
+            )
+            // Crisp ground-contact / center endpoint anchor dot on object
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.70f),
+                radius = if (isSelected) 4.8.dp.toPx() else 3.6.dp.toPx(),
+                center = end
+            )
+            drawCircle(
+                color = accentColor.copy(alpha = lineAlpha),
+                radius = if (isSelected) 3.2.dp.toPx() else 2.3.dp.toPx(),
+                center = end
+            )
         }
 
-        // Pass 2: Draw crisp bounding box + corner brackets for EVERY visible detected object
-        val borderWidth = 1.5.dp.toPx()
-        val cornerStrokePx = 2.6.dp.toPx()
-        val cornerShadowPx = 4.2.dp.toPx()
+        // Pass 2: Thin, elegant tracking boxes & crisp corner brackets
+        val borderWidth = 1.15.dp.toPx()
+        val cornerStrokePx = 2.2.dp.toPx()
+        val cornerShadowPx = 3.6.dp.toPx()
 
         for ((track, mapped) in visibleItems) {
             val left = mapped.left
@@ -488,34 +456,35 @@ fun HolographicScannerOverlay(
             val baseColor = when {
                 isOverspeed -> AlertCrimson
                 isSelected -> Mark85Cyan
-                else -> trackingLineColor(track.category, track.label)
+                else -> ultraTrackingColor(track.category, track.label)
             }
             val borderAlpha = when {
-                track.isCoasted -> 0.55f
-                isSelected || isOverspeed -> 1.0f
-                else -> 0.90f
+                track.isCoasted -> 0.48f
+                isSelected || isOverspeed -> 0.98f
+                else -> 0.80f
             }
             val borderStyle = if (track.isCoasted) {
                 Stroke(width = borderWidth, pathEffect = dashEffect)
             } else {
-                Stroke(width = if (isSelected || isOverspeed) 2.2.dp.toPx() else borderWidth)
+                Stroke(width = if (isSelected || isOverspeed) 1.8.dp.toPx() else borderWidth)
             }
 
             drawRect(
-                color = baseColor.copy(alpha = if (track.isCoasted) 0.03f else if (isSelected) 0.14f else 0.06f),
+                color = baseColor.copy(alpha = if (isSelected) 0.11f else 0.03f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH)
             )
             drawRect(
-                color = baseColor.copy(alpha = borderAlpha),
+                color = baseColor.copy(alpha = borderAlpha * 0.72f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
                 style = borderStyle
             )
 
-            val cornerLen = minOf(16.dp.toPx(), boxW * 0.28f, boxH * 0.28f)
+            val cornerLen = minOf(15.dp.toPx(), boxW * 0.26f, boxH * 0.26f)
             if (cornerLen >= 4f) {
-                val shadowColor = Color.Black.copy(alpha = 0.65f)
+                val shadowColor = Color.Black.copy(alpha = 0.55f)
+                val bCol = baseColor.copy(alpha = borderAlpha)
                 drawLine(shadowColor, Offset(left, top), Offset(left + cornerLen, top), cornerShadowPx, StrokeCap.Round)
                 drawLine(shadowColor, Offset(left, top), Offset(left, top + cornerLen), cornerShadowPx, StrokeCap.Round)
                 drawLine(shadowColor, Offset(right, top), Offset(right - cornerLen, top), cornerShadowPx, StrokeCap.Round)
@@ -525,33 +494,62 @@ fun HolographicScannerOverlay(
                 drawLine(shadowColor, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerShadowPx, StrokeCap.Round)
                 drawLine(shadowColor, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerShadowPx, StrokeCap.Round)
 
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(left, top), Offset(left + cornerLen, top), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(left, top), Offset(left, top + cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(right, top), Offset(right - cornerLen, top), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(right, top), Offset(right, top + cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(left, bottom), Offset(left + cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(left, bottom), Offset(left, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(right, bottom), Offset(right - cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
-                drawLine(baseColor.copy(alpha = borderAlpha), Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(left, top), Offset(left + cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(left, top), Offset(left, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(right, top), Offset(right - cornerLen, top), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(right, top), Offset(right, top + cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(left, bottom), Offset(left + cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(left, bottom), Offset(left, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(right, bottom), Offset(right - cornerLen, bottom), cornerStrokePx, StrokeCap.Round)
+                drawLine(bCol, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStrokePx, StrokeCap.Round)
             }
         }
 
-        // Pass 3: Compact numbered pill beside each bounding box ("1 CAR", "2 BIKE", "3 PERSON", etc.)
-        // Clean & uncluttered: extra telemetry (distance, speed, direction) appears when the user taps an object.
-        val labelStyle = TextStyle(
+        // Pass 3: LARGE individual moving-vehicle KM/H display above each road vehicle's box
+        // (EST badge when calibrated & moving; CALIBRATE when uncalibrated; SPEED UNAVAILABLE when
+        // acquiring/unavailable; NONE for pedestrians or stationary vehicles!)
+        // PLUS minimal #ID LABEL tag cleanly aligned with every detected object.
+        val speedNumStyle = TextStyle(
             color = TextPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 20.sp,
+            letterSpacing = 0.2.sp
+        )
+        val speedUnitStyle = TextStyle(
+            color = TextSecondary,
             fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp,
             letterSpacing = 0.4.sp
         )
-        val padH = 7.dp.toPx()
-        val padV = 3.dp.toPx()
-        val pillCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-        val marginPx = 6.dp.toPx()
-        val gapPx = 4.dp.toPx()
-        val thinBorderPx = 1.2.dp.toPx()
+        val speedTagStyle = TextStyle(
+            color = Mark85Cyan,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 7.5.sp,
+            letterSpacing = 0.5.sp
+        )
+        val speedStatusStyle = TextStyle(
+            color = Mark85OrangeBright,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+            letterSpacing = 0.5.sp
+        )
+        val idLabelStyle = TextStyle(
+            color = TextPrimary,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+            letterSpacing = 0.35.sp
+        )
+
         val occupiedLabels = mutableListOf<LabelPlacement>()
+        val marginPx = 6.dp.toPx()
+        val speedGapPx = 6.dp.toPx()
+        val pillRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+        val tagRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
 
         for ((track, mapped) in visibleItems) {
             val tel = telemetryById[track.trackId]
@@ -564,54 +562,156 @@ fun HolographicScannerOverlay(
             val accentColor = when {
                 isOverspeed -> AlertCrimson
                 isSelected -> Mark85Cyan
-                else -> trackingLineColor(track.category, track.label)
+                else -> ultraTrackingColor(track.category, track.label)
             }
-            val pillAlpha = if (track.isCoasted) 0.55f else 0.96f
-            val num = displayNumbers[track.trackId] ?: track.trackId
-            val labelText = TrackingLineHelper.formatNumberedLabel(
-                displayNumber = num,
-                rawLabel = track.label,
-                category = track.category
-            )
+            val pillAlpha = if (track.isCoasted) 0.50f else 0.94f
 
-            val measured = textMeasurer.measure(labelText, style = labelStyle, maxLines = 1)
-            val pillW = measured.size.width + padH * 2f
-            val pillH = measured.size.height + padV * 2f
-
-            val placement = CoordinateMapper.computeLabelPlacement(
-                box = mapped,
-                pillWidth = pillW,
-                pillHeight = pillH,
-                viewWidth = w,
-                viewHeight = h,
-                safeTopPx = safeTopPx,
-                safeBottomPx = safeBottomPx,
-                marginPx = marginPx,
-                gapPx = gapPx,
-                occupied = occupiedLabels
-            )
-            occupiedLabels += placement
+            // 3A. Minimal tracking ID + label pill right inside/below top-left edge of box
+            val badgeText = TrackingLineHelper.formatTrackBadge(track.trackId, track.label, track.category)
+            val badgeMeasured = textMeasurer.measure(badgeText, style = idLabelStyle, maxLines = 1)
+            val bPadH = 6.dp.toPx()
+            val bPadV = 2.5.dp.toPx()
+            val bW = badgeMeasured.size.width + bPadH * 2f
+            val bH = badgeMeasured.size.height + bPadV * 2f
+            val badgeLeft = mapped.left.coerceIn(marginPx, (w - bW - marginPx).coerceAtLeast(marginPx))
+            val badgeTop = if (mapped.height >= bH + 14.dp.toPx()) {
+                (mapped.bottom - bH - 3.dp.toPx()).coerceIn(safeTopPx + marginPx, (h - safeBottomPx - bH - marginPx).coerceAtLeast(safeTopPx + marginPx))
+            } else {
+                (mapped.bottom + 3.dp.toPx()).coerceIn(safeTopPx + marginPx, (h - safeBottomPx - bH - marginPx).coerceAtLeast(safeTopPx + marginPx))
+            }
+            val badgePlacement = LabelPlacement(badgeLeft, badgeTop, bW, bH, placedAbove = false)
+            occupiedLabels += badgePlacement
 
             drawRoundRect(
-                color = Mark85Glass.copy(alpha = if (isSelected) 0.92f else 0.80f),
-                topLeft = Offset(placement.left, placement.top),
-                size = Size(pillW, pillH),
-                cornerRadius = pillCorner
+                color = Mark85Glass.copy(alpha = 0.80f),
+                topLeft = Offset(badgeLeft, badgeTop),
+                size = Size(bW, bH),
+                cornerRadius = tagRadius
             )
             drawRoundRect(
-                color = accentColor.copy(alpha = pillAlpha),
-                topLeft = Offset(placement.left, placement.top),
-                size = Size(pillW, pillH),
-                cornerRadius = pillCorner,
-                style = Stroke(width = if (isSelected) 1.8.dp.toPx() else thinBorderPx)
+                color = accentColor.copy(alpha = pillAlpha * 0.85f),
+                topLeft = Offset(badgeLeft, badgeTop),
+                size = Size(bW, bH),
+                cornerRadius = tagRadius,
+                style = Stroke(width = 1.dp.toPx())
             )
             drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(placement.left + padH, placement.top + padV)
+                textLayoutResult = badgeMeasured,
+                topLeft = Offset(badgeLeft + bPadH, badgeTop + bPadV)
             )
+
+            // 3B. Large KM/H speed callout ABOVE road vehicles only (never pedestrians or stationary objects!)
+            val speedCallout = TrackingLineHelper.resolveVehicleSpeedCallout(track, tel) ?: continue
+            val isMoving = speedCallout.kind == VehicleSpeedCalloutKind.ESTIMATED_MOVING
+            val speedAccent = when {
+                isOverspeed -> AlertCrimson
+                speedCallout.kind == VehicleSpeedCalloutKind.CALIBRATE_REQUIRED -> Mark85OrangeBright
+                speedCallout.kind == VehicleSpeedCalloutKind.UNAVAILABLE -> TextSecondary
+                else -> accentColor
+            }
+
+            if (isMoving) {
+                val numM = textMeasurer.measure(speedCallout.primaryText, style = speedNumStyle.copy(color = if (isOverspeed) Color.White else TextPrimary), maxLines = 1)
+                val unitM = textMeasurer.measure(speedCallout.unitText, style = speedUnitStyle.copy(color = if (isOverspeed) Color.White.copy(alpha = 0.9f) else speedAccent), maxLines = 1)
+                val estM = textMeasurer.measure(speedCallout.badgeText, style = speedTagStyle.copy(color = if (isOverspeed) Color.White else Mark85Cyan), maxLines = 1)
+                val sPadH = 9.dp.toPx()
+                val sPadV = 4.dp.toPx()
+                val innerGap = 5.dp.toPx()
+                val rightColW = maxOf(unitM.size.width, estM.size.width)
+                val pillW = numM.size.width + innerGap + rightColW + sPadH * 2f
+                val pillH = maxOf(numM.size.height, unitM.size.height + estM.size.height) + sPadV * 2f
+
+                val placement = CoordinateMapper.computeLabelPlacement(
+                    box = mapped,
+                    pillWidth = pillW,
+                    pillHeight = pillH,
+                    viewWidth = w,
+                    viewHeight = h,
+                    safeTopPx = safeTopPx,
+                    safeBottomPx = safeBottomPx,
+                    marginPx = marginPx,
+                    gapPx = speedGapPx,
+                    occupied = occupiedLabels
+                )
+                occupiedLabels += placement
+
+                val link = TrackingLineHelper.computeSpeedCalloutLink(
+                    trackId = track.trackId,
+                    category = track.category,
+                    rawLabel = track.label,
+                    mappedBox = mapped,
+                    pillPlacement = placement
+                )
+                if (link != null) {
+                    drawLine(
+                        color = speedAccent.copy(alpha = pillAlpha * 0.85f),
+                        start = Offset(link.originX, link.originY),
+                        end = Offset(link.targetX, link.targetY),
+                        strokeWidth = 1.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                drawRoundRect(
+                    color = if (isOverspeed) AlertCrimson.copy(alpha = 0.86f) else Mark85Glass.copy(alpha = 0.88f),
+                    topLeft = Offset(placement.left, placement.top),
+                    size = Size(pillW, pillH),
+                    cornerRadius = pillRadius
+                )
+                drawRoundRect(
+                    color = speedAccent.copy(alpha = pillAlpha),
+                    topLeft = Offset(placement.left, placement.top),
+                    size = Size(pillW, pillH),
+                    cornerRadius = pillRadius,
+                    style = Stroke(width = 1.3.dp.toPx())
+                )
+                val numY = placement.top + (pillH - numM.size.height) * 0.5f
+                drawText(numM, topLeft = Offset(placement.left + sPadH, numY))
+                val rx = placement.left + sPadH + numM.size.width + innerGap
+                val stackH = estM.size.height + unitM.size.height
+                val ry = placement.top + (pillH - stackH) * 0.5f
+                drawText(estM, topLeft = Offset(rx, ry))
+                drawText(unitM, topLeft = Offset(rx, ry + estM.size.height))
+            } else {
+                val statusColor = if (speedCallout.kind == VehicleSpeedCalloutKind.CALIBRATE_REQUIRED) Mark85OrangeBright else TextSecondary
+                val stM = textMeasurer.measure(speedCallout.primaryText, style = speedStatusStyle.copy(color = statusColor), maxLines = 1)
+                val sPadH = 8.dp.toPx()
+                val sPadV = 3.5.dp.toPx()
+                val pillW = stM.size.width + sPadH * 2f
+                val pillH = stM.size.height + sPadV * 2f
+                val placement = CoordinateMapper.computeLabelPlacement(
+                    box = mapped,
+                    pillWidth = pillW,
+                    pillHeight = pillH,
+                    viewWidth = w,
+                    viewHeight = h,
+                    safeTopPx = safeTopPx,
+                    safeBottomPx = safeBottomPx,
+                    marginPx = marginPx,
+                    gapPx = speedGapPx,
+                    occupied = occupiedLabels
+                )
+                occupiedLabels += placement
+
+                drawRoundRect(
+                    color = Mark85Glass.copy(alpha = 0.82f),
+                    topLeft = Offset(placement.left, placement.top),
+                    size = Size(pillW, pillH),
+                    cornerRadius = tagRadius
+                )
+                drawRoundRect(
+                    color = statusColor.copy(alpha = 0.72f),
+                    topLeft = Offset(placement.left, placement.top),
+                    size = Size(pillW, pillH),
+                    cornerRadius = tagRadius,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                drawText(stM, topLeft = Offset(placement.left + sPadH, placement.top + sPadV))
+            }
         }
     }
 }
+
 
 @Composable
 fun LiveDetectionPanel(
