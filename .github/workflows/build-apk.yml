@@ -1,3 +1,4 @@
+
 name: Build VISION AI Debug APK
 
 on:
@@ -6,17 +7,29 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag"
+        required: true
+        default: "v2.1"
+        type: string
+      release_title:
+        description: "Release title"
+        required: true
+        default: "VISION AI v2.1 - JARVIS Mark 85"
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
   build-and-test:
+    name: Build and Release VISION AI
     runs-on: ubuntu-latest
 
     env:
@@ -33,24 +46,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK and accept licenses
+      - name: Configure Android SDK
         shell: bash
         run: |
-          SDKMANAGER=""
-          if [ -x "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          else
-            SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
-          fi
+          set -euo pipefail
+
+          SDKMANAGER=$(find "$ANDROID_SDK_ROOT/cmdline-tools" \
+            -maxdepth 3 -type f -name sdkmanager | head -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "Error: sdkmanager not found under $ANDROID_SDK_ROOT/cmdline-tools" >&2
+            echo "sdkmanager not found"
             exit 1
           fi
 
-          echo "Using sdkmanager: $SDKMANAGER"
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null || true
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses || true
           set -o pipefail
 
           "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
@@ -58,7 +68,7 @@ jobs:
             "platforms;android-36" \
             "build-tools;36.0.0"
 
-      - name: Cache Gradle packages and wrapper
+      - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
@@ -74,32 +84,23 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+
           KEYSTORE_PATH="$PWD/debug.keystore"
 
-          if ! command -v keytool >/dev/null 2>&1; then
-            echo "Error: keytool not found on PATH. Ensure Java 17 is configured." >&2
-            exit 1
-          fi
-
           if [ -s "$KEYSTORE_PATH" ]; then
-            echo "Using existing debug.keystore at $KEYSTORE_PATH"
+            echo "Using existing debug keystore"
+
           elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-            echo "Restoring debug.keystore from GitHub secret DEBUG_KEYSTORE_BASE64..."
-            if ! printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"; then
-              rm -f "$KEYSTORE_PATH"
-              echo "Error: Failed to decode DEBUG_KEYSTORE_BASE64 secret into $KEYSTORE_PATH" >&2
-              exit 1
-            fi
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" |
+              tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+
           elif [ -s "$PWD/debug.keystore.base64" ]; then
-            echo "Restoring debug.keystore from debug.keystore.base64..."
-            if ! tr -d '[:space:]' < "$PWD/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"; then
-              rm -f "$KEYSTORE_PATH"
-              echo "Error: Failed to decode debug.keystore.base64 into $KEYSTORE_PATH" >&2
-              exit 1
-            fi
+            tr -d '[:space:]' < "$PWD/debug.keystore.base64" |
+              base64 --decode > "$KEYSTORE_PATH"
+
           else
-            echo "Generating new debug.keystore at $KEYSTORE_PATH using keytool..."
-            if ! keytool -genkeypair \
+            echo "Generating debug keystore"
+            keytool -genkeypair \
               -keystore "$KEYSTORE_PATH" \
               -storepass android \
               -alias androiddebugkey \
@@ -107,24 +108,17 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"; then
-              rm -f "$KEYSTORE_PATH"
-              echo "Error: Failed to generate debug.keystore using keytool." >&2
-              exit 1
-            fi
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          if [ ! -s "$KEYSTORE_PATH" ]; then
-            echo "Error: Keystore file $KEYSTORE_PATH is missing or empty." >&2
-            exit 1
-          fi
+          test -s "$KEYSTORE_PATH"
 
-          if ! keytool -list -keystore "$KEYSTORE_PATH" -alias androiddebugkey -storepass android -keypass android >/dev/null; then
-            echo "Error: Keystore at $KEYSTORE_PATH failed validation (invalid keystore, password, or missing alias 'androiddebugkey')." >&2
-            exit 1
-          fi
+          keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -alias androiddebugkey \
+            -storepass android
 
-          echo "Verified valid debug keystore at $KEYSTORE_PATH"
+          echo "Keystore verified"
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -135,123 +129,103 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Verify Debug APK generation
+      - name: Verify APK
         id: verify_apk
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t APKS < <(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | sort)
 
-          if [ "${#APKS[@]}" -eq 0 ]; then
-            echo "::error::No debug APK was generated under app/build/outputs/apk/debug."
-            exit 1
-          fi
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ "${#APKS[@]}" -gt 1 ]; then
-            echo "::warning::Multiple APKs found; selecting first APK: ${APKS[0]}"
-          fi
-
-          APK_PATH="${APKS[0]}"
           if [ ! -s "$APK_PATH" ]; then
-            echo "::error::Debug APK exists but is empty: $APK_PATH"
+            echo "APK missing or empty"
             exit 1
           fi
 
-          APK_NAME="$(basename "$APK_PATH")"
-          APK_BYTES="$(stat -c%s "$APK_PATH")"
-          APK_MB="$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
-          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          APK_BYTES=$(stat -c%s "$APK_PATH")
+          APK_MB=$(awk -v b="$APK_BYTES" \
+            'BEGIN { printf "%.2f", b/1048576 }')
 
-          echo "Verified APK: $APK_PATH ($APK_BYTES bytes / ${APK_MB} MB)"
-          echo "SHA-256: $APK_SHA256"
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
 
-          {
-            echo "apk_path=$APK_PATH"
-            echo "apk_name=$APK_NAME"
-            echo "apk_size_bytes=$APK_BYTES"
-            echo "apk_size_mb=$APK_MB"
-            echo "apk_sha256=$APK_SHA256"
-          } >> "$GITHUB_OUTPUT"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_MB" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
 
           {
-            echo "### Debug APK Verification"
-            echo "- File: \`$APK_PATH\`"
-            echo "- Size: **${APK_MB} MB** (\`$APK_BYTES\` bytes)"
-            echo "- SHA-256: \`$APK_SHA256\`"
+            echo "### VISION AI APK Verification"
+            echo "- APK: app-debug.apk"
+            echo "- Size: ${APK_MB} MB"
+            echo "- SHA-256: ${APK_SHA256}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Prune previous vision-ai-debug-apk artifacts
-        if: github.event_name != 'pull_request' && steps.verify_apk.outcome == 'success'
-        shell: bash
+      - name: Publish APK to GitHub Release
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+          TITLE: ${{ inputs.release_title }}
+          APK_PATH: ${{ steps.verify_apk.outputs.apk_path }}
+        shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_NAME="vision-ai-debug-apk"
 
-          if ! command -v gh >/dev/null 2>&1; then
-            echo "::warning::GitHub CLI (gh) unavailable; skipping old artifact cleanup."
-            exit 0
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag"
+            exit 1
           fi
 
-          if ! ARTIFACT_IDS="$(gh api --paginate \
-            "repos/${REPO}/actions/artifacts?name=${ARTIFACT_NAME}&per_page=100" \
-            --jq '.artifacts[]? | select(.expired == false) | .id' 2>&1)"; then
-            echo "::warning::Could not list existing artifacts for cleanup: $ARTIFACT_IDS"
-            exit 0
+          echo "Publishing VISION AI APK..."
+
+          if gh release view "$TAG" \
+            --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+
+            echo "Existing release found. Updating APK asset."
+
+            gh release upload "$TAG" "$APK_PATH" \
+              --clobber \
+              --repo "$GITHUB_REPOSITORY"
+
+          else
+
+            echo "Creating new GitHub Release."
+
+            gh release create "$TAG" "$APK_PATH" \
+              --title "$TITLE" \
+              --notes "VISION AI Android Debug APK.
+
+Features:
+- AI object detection
+- CameraX live camera
+- Vehicle speed and distance estimation
+- Object tracking
+- GPS and calibration
+- Night vision
+- Hindi JARVIS voice
+- Portrait and landscape support
+
+Build verified by GitHub Actions." \
+              --target "$GITHUB_SHA" \
+              --repo "$GITHUB_REPOSITORY"
+
           fi
 
-          DELETED=0
-          while IFS= read -r ID; do
-            [ -z "$ID" ] && continue
-            if ! [[ "$ID" =~ ^[0-9]+$ ]]; then
-              continue
-            fi
-            if gh api --method DELETE "repos/${REPO}/actions/artifacts/${ID}" >/dev/null 2>&1; then
-              echo "Deleted previous artifact id=$ID ($ARTIFACT_NAME)"
-              DELETED=$((DELETED + 1))
-            else
-              echo "::warning::Failed to delete previous artifact id=$ID"
-            fi
-          done <<< "$ARTIFACT_IDS"
+          echo "Release upload confirmed."
 
-          echo "Cleanup complete: deleted $DELETED previous '$ARTIFACT_NAME' artifact(s)."
+          RELEASE_URL=$(gh release view "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json url --jq '.url')
 
-      - name: Upload Debug APK Artifact
-        id: upload_apk
-        if: steps.verify_apk.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: vision-ai-debug-apk
-          path: ${{ steps.verify_apk.outputs.apk_path }}
-          retention-days: 1
-          compression-level: 9
-          overwrite: true
-          if-no-files-found: error
-
-      - name: Report Artifact Upload Success
-        if: success() && steps.upload_apk.outcome == 'success'
-        shell: bash
-        run: |
           {
-            echo "### Artifact Upload Status: SUCCEEDED"
-            echo "- Artifact: \`vision-ai-debug-apk\`"
-            echo "- File: \`${{ steps.verify_apk.outputs.apk_name }}\` (${{ steps.verify_apk.outputs.apk_size_mb }} MB)"
-            echo "- Retention: **1 day**"
+            echo "### VISION AI Release: SUCCESS"
+            echo "- Tag: $TAG"
+            echo "- APK: app-debug.apk"
+            echo "- Download: $RELEASE_URL"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Report Artifact Upload Failure
-        if: failure() && steps.upload_apk.outcome == 'failure'
+      - name: Final build report
+        if: always()
         shell: bash
         run: |
-          echo "::error::APK build succeeded, but artifact upload FAILED (check GitHub Actions storage quota)."
-          {
-            echo "### Artifact Upload Status: FAILED"
-            echo "The debug APK was built and verified (\`${{ steps.verify_apk.outputs.apk_name }}\`, ${{ steps.verify_apk.outputs.apk_size_mb }} MB), **but uploading the artifact failed**."
-            echo ""
-            echo "If the error mentions GitHub storage quota:"
-            echo "1. Open **Settings -> Billing & plans** or **Actions -> Artifacts** and delete old artifacts across repositories."
-            echo "2. Wait for GitHub to recalculate storage usage (can take several hours after deleting artifacts)."
-            echo "3. Re-run this workflow once quota is available."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "VISION AI workflow finished."
+          echo "Check previous steps for build or release status."
